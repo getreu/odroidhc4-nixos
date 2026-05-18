@@ -109,11 +109,28 @@ in
         -d ./files/boot
     '';
 
-    firmwarePartitionOffset = 8;
+    # Hardkernel official Odroid HC4 partition layout:
+    #   BL1/MBR    sector 0     (512B)
+    #   U-Boot     sectors 1-1919  (959.5KB FIP image)
+    #   U-Boot Env sectors 1920-2047 (64KB)
+    #   FAT32 boot  sector 2048+    (128MB)
+    #   EXT4 root   sector 264192+
+    firmwarePartitionOffset = 1;
     firmwareSize = 256;
     firmwarePartitionName = "FIRMWARE";
     compressImage = true;
     expandOnBoot = true;
+
+    # Write the Hardkernel U-Boot FIP image to sectors 1-1919.
+    # The FIP (872304 bytes) contains BL2, SCP, and u-boot.itb concatenated.
+    # It must be written at byte offset 512 (sector 1) to match the Amlogic
+    # Boot ROM which loads from there. The FIP is ~852 sectors, fitting within
+    # the allocated 1919 sectors.
+    postBuildCommands = ''
+      # Write the complete Hardkernel FIP to pre-partition area (sectors 1-1919)
+      # ./firmware/u-boot.bin is the populated firmware directory from populateFirmwareCommands
+      dd if=./firmware/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
+    '';
   };
 
   # Networking
