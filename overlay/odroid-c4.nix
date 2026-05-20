@@ -10,6 +10,7 @@
 let
   overlayDir = ./.;
   ubootBin = overlayDir + "/../blob/armbian-u-boot.bin";
+  dtbFile = overlayDir + "/../blob/meson-sm1-odroid-hc4.dtb";
 in
 final: prev: {
   # U-Boot package — produces u-boot.bin ready for SD card flashing.
@@ -22,7 +23,9 @@ final: prev: {
     # Use buildCommand to completely bypass Nix's unpack logic for .bin files
     buildCommand = ''
       mkdir -p $out
-      cp ${ubootBin} $out/u-boot.bin
+      # Concatenate U-Boot + DTB — Amlogic SoCs require the DTB embedded
+      # in the early-boot binary for proper hardware initialization
+      cat ${ubootBin} ${dtbFile} > $out/u-boot.bin
     '';
 
     dontConfigure = true;
