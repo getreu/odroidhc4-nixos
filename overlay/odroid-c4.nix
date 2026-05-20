@@ -22,6 +22,9 @@ final: prev: {
     # Use Armbian's mainline U-Boot binary directly
     src = ubootBin;
 
+    # Don't try to unpack .bin as an archive
+    dontUnpack = true;
+
     installPhase = ''
       mkdir -p $out
       cp $src $out/u-boot.bin
