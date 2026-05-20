@@ -25,8 +25,7 @@ let
           -n "NixOS Odroid HC4" \
           -d ${pkgs.writeText "boot.cmd" ''
             setenv bootargs "console=ttyS0,115200n8 console=tty0 root=/dev/mmcblk0p2 rw rootwait rootfstype=ext4"
-            # Load from ext4 partition 2 (not FAT32) — Hardkernel FIP's U-Boot
-            # can't read FAT32 filesystem, so we must load from the ext4 root.
+            # Load from ext4 partition 2 (root filesystem).
             load mmc 0:2 ${kernelAddr} /boot/Image
             load mmc 0:2 ${fdtAddr} /boot/dtb/${dtbFile}
             load mmc 0:2 ${ramdiskAddr} /boot/initrd
@@ -97,17 +96,16 @@ in
     '';
 
     # Partition layout:
-    #   FAT32   sector 2048+      (256 MB — contains U-Boot FIP)
+    #   FAT32   sector 2048+      (256 MB — unused / spare)
     #   ext4    sector 526336+    (rest — root + /boot/Image, /boot/initrd, /boot/dtb/)
     #
-    # boot.scr loads from mmc 0:2 (ext4 root), NOT mmc 0:1 (FAT32),
-    # because Hardkernel FIP's U-Boot has ext4 but no FAT32 support.
+    # mainline U-Boot (ed 77 11 68) written to sector 1 supports ext4.
     firmwareSize = 256;
     compressImage = true;
     expandOnBoot = true;
 
     postBuildCommands = ''
-      # Write U-Boot FIP to pre-partition area (sectors 1-1919)
+      # Write mainline U-Boot to pre-partition area (sector 1)
       dd if=./firmware/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
     '';
   };
