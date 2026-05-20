@@ -1,31 +1,36 @@
 # Self-contained NixOS overlay for Odroid C4/HC4 U-Boot support
 #
-# Uses mainline U-Boot 2026.01 from Armbian (1,323,888 bytes) with full
-# ext4, FAT32, and Btrfs filesystem support. Replaces the Hardkernel FIP
-# which was an Amlogic-signed blob with minimal drivers.
+# Uses Hardkernel's prebuilt u-boot.bin from their official firmware package.
+# This is the binary format that the Amlogic ROM bootloader expects — a
+# properly assembled FIP with BL2 + encrypted BL30/BL31 + U-Boot + DDR firmware.
 #
-# The Armbian u-boot.bin is written to SD card at sector 1 (byte offset 512).
-# Magic bytes: ed 77 11 68 (mainline U-Boot) vs c8 e6 c3 d7 (Amlogic FIP).
+# The binary at sector 1 has magic bytes: c8 e6 c3 d7 (Amlogic FIP format)
+# This is REQUIRED — mainline U-Boot (ed 77 11 68) causes the ROM bootloader
+# to reject it entirely (no blue light at all).
 
 let
   overlayDir = ./.;
-  ubootBin = overlayDir + "/../blob/armbian-u-boot.bin";
-  dtbFile = overlayDir + "/../blob/meson-sm1-odroid-hc4.dtb";
+  blobTarball = overlayDir + "/../blob/u-boot-odroidc4-189.tar.gz";
 in
 final: prev: {
   # U-Boot package — produces u-boot.bin ready for SD card flashing.
   #
-  # Mainline U-Boot 2026.01 (1,323,888 bytes) with full filesystem support.
+  # Extracts the prebuilt FIP image (872,304 bytes) from Hardkernel's
+  # official tarball (stored locally in blob/). Already properly assembled —
+  # no download or encryption required.
   u-boot-odroid-c4 = final.stdenv.mkDerivation {
     pname = "u-boot-odroid-c4";
-    version = "mainline-2026.01";
+    version = "189";
 
-    # Use buildCommand to completely bypass Nix's unpack logic for .bin files
-    buildCommand = ''
+    # Use local tarball directly as source
+    src = blobTarball;
+
+    # Unpack the tarball before copying
+    unpackPhase = "tar xzf $src";
+
+    installPhase = ''
       mkdir -p $out
-      # Concatenate U-Boot + DTB — Amlogic SoCs require the DTB embedded
-      # in the early-boot binary for proper hardware initialization
-      cat ${ubootBin} ${dtbFile} > $out/u-boot.bin
+      cp sd_fuse/u-boot.bin $out/u-boot.bin
     '';
 
     dontConfigure = true;
