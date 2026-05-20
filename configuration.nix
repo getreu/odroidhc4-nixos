@@ -24,12 +24,11 @@ let
           -a 0 -e 0 \
           -n "NixOS Odroid HC4" \
           -d ${pkgs.writeText "boot.cmd" ''
-            # Hardkernel U-Boot loads boot.scr from /boot/boot.scr on FAT32
             echo Loading kernel from FAT32 partition...
             setenv bootargs "console=ttyS0,115200n8 console=tty0 root=/dev/mmcblk0p2 rw rootwait rootfstype=ext4"
-            load mmc 0:1 ${kernelAddr} /boot/Image
-            load mmc 0:1 ${fdtAddr} /boot/dtb/${dtbFile}
-            load mmc 0:1 ${ramdiskAddr} /boot/initrd
+            load mmc 0:1 ${kernelAddr} /Image
+            load mmc 0:1 ${fdtAddr} /dtb/${dtbFile}
+            load mmc 0:1 ${ramdiskAddr} /initrd
             booti ${kernelAddr} ${ramdiskAddr} ${fdtAddr}
           ''} $out
       '';
@@ -79,15 +78,13 @@ in
 
   sdImage = {
     populateFirmwareCommands = ''
-      # Hardkernel U-Boot expects:
-      # - u-boot.bin at FAT32 root (firmware partition)
-      # - boot.scr + kernel files in /boot/ subdirectory
-      mkdir -p firmware/boot/dtb
+      # Hardkernel U-Boot loads boot.scr from root of FAT32 partition (mmc 0:1)
+      mkdir -p firmware/dtb
       cp ${pkgs.u-boot-odroid-c4}/u-boot.bin firmware/u-boot.bin
-      cp ${bootScript} firmware/boot/boot.scr
-      cp ${config.boot.kernelPackages.kernel}/Image firmware/boot/Image
-      cp ${config.system.build.initialRamdisk}/initrd firmware/boot/initrd
-      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} firmware/boot/dtb/${dtbFile}
+      cp ${bootScript} firmware/boot.scr
+      cp ${config.boot.kernelPackages.kernel}/Image firmware/Image
+      cp ${config.system.build.initialRamdisk}/initrd firmware/initrd
+      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} firmware/dtb/${dtbFile}
     '';
 
     populateRootCommands = ''
@@ -98,11 +95,11 @@ in
     '';
 
     # Partition layout:
-    #   FAT32   sector 2048+      (256 MB — /boot/ with kernel/initrd/boot.scr)
+    #   FAT32   sector 2048+      (256 MB — boot.scr, Image, initrd, dtb/, u-boot.bin)
     #   ext4    sector 526336+    (rest — root filesystem)
     #
     # Hardkernel U-Boot (c8 e6 c3 d7) written to sector 1 only supports FAT32,
-    # so boot.scr and kernel files are on the firmware partition (mmc 0:1).
+    # so all boot files are at root of firmware partition (mmc 0:1).
     firmwareSize = 256;
     compressImage = true;
     expandOnBoot = true;
