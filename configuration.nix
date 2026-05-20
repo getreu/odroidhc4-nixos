@@ -79,9 +79,11 @@ in
 
   sdImage = {
     populateFirmwareCommands = ''
-      # Hardkernel U-Boot expects boot.scr at /boot/boot.scr on FAT32 partition
+      # Hardkernel U-Boot expects:
+      # - u-boot.bin at FAT32 root (firmware partition)
+      # - boot.scr + kernel files in /boot/ subdirectory
       mkdir -p firmware/boot/dtb
-      cp ${pkgs.u-boot-odroid-c4}/u-boot.bin firmware/boot/u-boot.bin
+      cp ${pkgs.u-boot-odroid-c4}/u-boot.bin firmware/u-boot.bin
       cp ${bootScript} firmware/boot/boot.scr
       cp ${config.boot.kernelPackages.kernel}/Image firmware/boot/Image
       cp ${config.system.build.initialRamdisk}/initrd firmware/boot/initrd
