@@ -19,15 +19,10 @@ final: prev: {
     pname = "u-boot-odroid-c4";
     version = "mainline-2026.01";
 
-    # Use Armbian's mainline U-Boot binary directly
-    src = ubootBin;
-
-    # Don't try to unpack .bin as an archive
-    dontUnpack = true;
-
-    installPhase = ''
+    # Use buildCommand to completely bypass Nix's unpack logic for .bin files
+    buildCommand = ''
       mkdir -p $out
-      cp $src $out/u-boot.bin
+      cp ${ubootBin} $out/u-boot.bin
     '';
 
     dontConfigure = true;
