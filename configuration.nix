@@ -4,16 +4,17 @@
   pkgs,
   sdImageModule,
   ...
-}:
+}: {
 
 let
   dtbFile = "meson-sm1-odroid-hc4.dtb";
 
-  # Memory addresses matching Armbian's working setup
+  # Memory addresses — high enough to avoid U-Boot FIP in lower memory.
   kernelAddr = "0x34000000";
-  fdtAddr = "0x4080000";
+  fdtAddr = "0x04080000";
   ramdiskAddr = "0x32000000";
 
+  # Boot script — loads from ext4 partition at /boot/.
   bootScript =
     pkgs.runCommand "boot.scr"
       {
@@ -24,31 +25,47 @@ let
           -a 0 -e 0 \
           -n "NixOS Odroid HC4" \
           -d ${pkgs.writeText "boot.cmd" ''
-            echo Loading kernel from FAT32 partition...
-            setenv bootargs "console=ttyS0,115200n8 console=tty0 root=/dev/mmcblk0p2 rw rootwait rootfstype=ext4"
-            load mmc 0:1 ${kernelAddr} /Image
-            load mmc 0:1 ${fdtAddr} /dtb/${dtbFile}
-            load mmc 0:1 ${ramdiskAddr} /initrd
-            booti ${kernelAddr} ${ramdiskAddr} ${fdtAddr}
-          ''} $out
+            echo ============================================
+            echo NixOS Odroid HC4 boot (boot.scr)
+            echo ============================================
+            echo --------------------------------------------
+            setenv bootargs "console=ttyS0,115200n8 console=tty0 root=LABEL=NIXOS_SD rw rootwait rootfstype=ext4"
+            echo Loading kernel...
+            load mmc 0:1 ${kernelAddr} /boot/Image
+            echo Loading device tree...
+            load mmc 0:1 ${fdtAddr} /boot/dtb/${dtbFile}
+            echo Loading initrd...
+            load mmc 0:1 ${ramdiskAddr} /boot/initrd
+            setenv ramdisk_size ''${filesize}
+            echo ============================================
+            echo Booting at kernel=${kernelAddr} initrd=${ramdiskAddr} fdt=${fdtAddr}
+            booti ${kernelAddr} ${ramdiskAddr}:''${ramdisk_size} ${fdtAddr}
+          ''} $out;
       '';
+
+  # Prebuilt Armbian FIP — magic bytes f0 f1 2e ef
+  # (mainline U-Boot with ext4 support, not Hardkernel FAT32-only)
+  uBootFip = pkgs.u-boot-odroid-c4;
 
 in
 
 {
   system.stateVersion = "25.11";
 
+  # ===== Boot loader =====
   boot.loader.grub.enable = false;
-  boot.loader.generic-extlinux-compatible.enable = true;
+  boot.loader.generic-extlinux-compatible.enable = false;
 
+  # ===== Kernel parameters =====
   boot.kernelParams = [
     "console=ttyS0,115200n8"
     "console=tty0"
-    "root=/dev/mmcblk0p2"
+    "root=LABEL=NIXOS_SD"
     "rootfstype=ext4"
     "rootwait"
   ];
 
+  # ===== Hardware =====
   hardware.deviceTree.filter = dtbFile;
 
   hardware.fancontrol.enable = lib.mkDefault true;
@@ -67,54 +84,102 @@ in
 
   systemd.settings.Manager.RuntimeWatchdogSec = lib.mkDefault 60;
 
+  # ===== File systems =====
   fileSystems."/" = {
     device = "/dev/disk/by-label/NIXOS_SD";
     fsType = "ext4";
   };
 
-  imports = [
-    sdImageModule
-  ];
+  # ===== SD Image module =====
+  # We use sd-image for root filesystem generation, but create a
+  # separate derivation (finalSdImage) for the single-partition layout.
+  imports = [ sdImageModule ];
 
   sdImage = {
-    populateFirmwareCommands = ''
-      # Hardkernel U-Boot loads boot.scr from root of FAT32 partition (mmc 0:1)
-      mkdir -p firmware/dtb
-      cp ${pkgs.u-boot-odroid-c4}/u-boot.bin firmware/u-boot.bin
-      cp ${bootScript} firmware/boot.scr
-      cp ${config.boot.kernelPackages.kernel}/Image firmware/Image
-      cp ${config.system.build.initialRamdisk}/initrd firmware/initrd
-      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} firmware/dtb/${dtbFile}
-    '';
-
-    populateRootCommands = ''
-      # extlinux config on root partition (not used by Hardkernel U-Boot)
-      ${config.boot.loader.generic-extlinux-compatible.populateCmd} \
-        -c ${config.system.build.toplevel} \
-        -d ./files/boot
-    '';
-
-    # Partition layout:
-    #   FAT32   sector 2048+      (256 MB — boot.scr, Image, initrd, dtb/, u-boot.bin)
-    #   ext4    sector 526336+    (rest — root filesystem)
-    #
-    # Hardkernel U-Boot (c8 e6 c3 d7) written to sector 1 only supports FAT32,
-    # so all boot files are at root of firmware partition (mmc 0:1).
-    firmwareSize = 256;
+    rootVolumeLabel = "NIXOS_SD";
     compressImage = true;
     expandOnBoot = true;
 
-    postBuildCommands = ''
-      # Write Hardkernel U-Boot FIP to pre-partition area (sector 1)
-      dd if=./firmware/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
+    # ===== Populate root filesystem with NixOS closure + boot files =====
+    populateRootCommands = ''
+      mkdir -p ./files/boot/dtb
+
+      cp ${config.boot.kernelPackages.kernel}/Image           ./files/boot/Image
+      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} ./files/boot/dtb/${dtbFile}
+      cp ${config.system.build.initialRamdisk}/initrd        ./files/boot/initrd
+      cp ${bootScript}                                        ./files/boot/boot.scr
+
+      echo "Root boot files:"
+      ls -la ./files/boot/
+      ls -la ./files/boot/dtb/
     '';
   };
 
+  # ===== Final SD image: single ext4 partition, FIP at sector 1 =====
+  # The sd-image module always creates a 2-partition layout (FAT32 + ext4).
+  # We reuse its rootfs but assemble a custom single-partition image.
+  #
+  # Partition layout:
+  #   Sector 0:     MBR (1 sector)
+  #   Sectors 1+:   U-Boot FIP (132 KB, magic bytes f0 f1 2e ef)
+  #   Sectors 2048+: Single ext4 partition (root filesystem)
+  #
+  # No FAT32 partition. All boot files live on ext4 at /boot/.
+  system.build.finalSdImage =
+    pkgs.runCommand "odroid-hc4-final-sd-image"
+      {
+        nativeBuildInputs = with pkgs; [
+          zstd
+        ];
+      }
+      ''
+        set -e
+
+        img=$out/odroid-hc4-nixos.img
+
+        # Get the compressed rootfs from sd-image
+        zstd -d --no-progress "${config.sdImage.rootFilesystemImage}" -o ./root-fs.img
+
+        # Determine rootfs size
+        rootSizeBytes=$(wc -c < ./root-fs.img)
+        rootSizeBlocks=$(( (rootSizeBytes + 511) / 512 ))
+
+        # Constants
+        partitionStart=2048
+        totalSectors=$(( rootSizeBlocks + partitionStart ))
+        imageSize=$(( totalSectors * 512 ))
+
+        echo "Rootfs: $rootSizeBlocks sectors ($rootSizeBytes bytes)"
+        echo "Image:  $totalSectors sectors ($imageSize bytes)"
+
+        # Create image file
+        truncate -s $imageSize $img
+
+        # Write U-Boot FIP to sector 1 (right after MBR)
+        # Magic bytes: f0 f1 2e ef (mainline U-Boot FIP with ext4 support)
+        dd if=${uBootFip}/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
+
+        # Write root filesystem into partition area
+        dd if=./root-fs.img of=$img bs=512 seek=$partitionStart conv=notrunc
+
+        # Compress the final image
+        zstd -f $img -o $out/odroid-hc4-nixos.img.zst
+
+        echo "=========================================="
+        echo "SD image built successfully"
+        echo "  Image: $(ls -la $out)"
+        echo "  FIP   at sector 1 (magic: f0 f1 2e ef)"
+        echo "  Root  at sector 2048 (ext4)"
+        echo "=========================================="
+      '';
+
+  # ===== Networking and SSH =====
   networking.useDHCP = true;
 
   users.users.root.initialPassword = "nixos";
   services.openssh.enable = true;
   services.openssh.settings.PermitRootLogin = "yes";
 
+  # ===== Timezone =====
   time.timeZone = "UTC";
 }
