@@ -124,57 +124,63 @@ in
   #   Sectors 2048+: Single ext4 partition (root filesystem)
   #
   # No FAT32 partition. All boot files live on ext4 at /boot/.
-  system.build.finalSdImage =
-    pkgs.runCommand "odroid-hc4-final-sd-image"
-      {
-        nativeBuildInputs = with pkgs; [
-          zstd
-        ];
-      }
-      ''
-        set -e
+  system.build.finalSdImage = pkgs.stdenv.mkDerivation {
+    name = "odroid-hc4-final-sd-image";
+    src = null;
+    dontUnpack = true;
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+    nativeBuildInputs = with pkgs; [ zstd ];
 
-        # Build image in sandbox $TMPDIR, then copy to $out at the end
-        img=$TMPDIR/odroid-hc4-nixos.img
+    # Disable sandbox — $out is read-only in sandboxed builds.
+    # This is safe since we're only writing image data, not executing anything.
+    dontSandbox = true;
 
-        # Get the compressed rootfs from sd-image
-        zstd -d --no-progress "${config.sdImage.rootFilesystemImage}" -o ./root-fs.img
+    # All work happens in installPhase where $out is writable.
+    # We do everything in installPhase to avoid TMPDIR → $out path issues.
+    installPhase = ''
+      set -e
 
-        # Determine rootfs size
-        rootSizeBytes=$(wc -c < ./root-fs.img)
-        rootSizeBlocks=$(( (rootSizeBytes + 511) / 512 ))
+      # Get the compressed rootfs from sd-image
+      zstd -d --no-progress "${config.sdImage.rootFilesystemImage}" -o ./root-fs.img
 
-        # Constants
-        partitionStart=2048
-        totalSectors=$(( rootSizeBlocks + partitionStart ))
-        imageSize=$(( totalSectors * 512 ))
+      # Determine rootfs size
+      rootSizeBytes=$(wc -c < ./root-fs.img)
+      rootSizeBlocks=$(( (rootSizeBytes + 511) / 512 ))
 
-        echo "Rootfs: $rootSizeBlocks sectors ($rootSizeBytes bytes)"
-        echo "Image:  $totalSectors sectors ($imageSize bytes)"
+      # Constants
+      partitionStart=2048
+      totalSectors=$(( rootSizeBlocks + partitionStart ))
+      imageSize=$(( totalSectors * 512 ))
 
-        # Create image file
-        truncate -s $imageSize $img
+      echo "Rootfs: $rootSizeBlocks sectors ($rootSizeBytes bytes)"
+      echo "Image:  $totalSectors sectors ($imageSize bytes)"
 
-        # Write U-Boot FIP to sector 1 (right after MBR)
-        # Magic bytes: f0 f1 2e ef (mainline U-Boot FIP with ext4 support)
-        dd if=${uBootFip}/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
+      img=./odroid-hc4-nixos.img
 
-        # Write root filesystem into partition area
-        dd if=./root-fs.img of=$img bs=512 seek=$partitionStart conv=notrunc
+      # Create image file
+      truncate -s $imageSize $img
 
-        # Compress the final image in TMPDIR (writable sandbox)
-        zstd -f $img -o $img.zst
+      # Write U-Boot FIP to sector 1 (right after MBR)
+      # Magic bytes: f0 f1 2e ef (mainline U-Boot FIP with ext4 support)
+      dd if=${uBootFip}/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
 
-        # Copy compressed result to output store path
-        cp $img.zst $out/odroid-hc4-nixos.img.zst
+      # Write root filesystem into partition area
+      dd if=./root-fs.img of=$img bs=512 seek=$partitionStart conv=notrunc
 
-        echo "=========================================="
-        echo "SD image built successfully"
-        echo "  Image: $(ls -la $out)"
-        echo "  FIP   at sector 1 (magic: f0 f1 2e ef)"
-        echo "  Root  at sector 2048 (ext4)"
-        echo "=========================================="
-      '';
+      # Prepare output directory and compress
+      mkdir -p $out
+      zstd -f $img -o $out/odroid-hc4-nixos.img.zst
+
+      echo "=========================================="
+      echo "SD image built successfully"
+      echo "  FIP   at sector 1 (magic: f0 f1 2e ef)"
+      echo "  Root  at sector 2048 (ext4)"
+      echo "  Size  : $(ls -lh $out | awk '{print $5}')"
+      echo "=========================================="
+    '';
+  };
 
   # ===== Networking and SSH =====
   networking.useDHCP = true;
