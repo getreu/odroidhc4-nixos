@@ -10,8 +10,10 @@
 # Python 2, Unicode in 3).
 
 let
-  # Simple relative path from overlay/ directory to blob/armbian-u-boot.bin
-  armbianFip = ../blob/armbian-u-boot.bin;
+  # Copy blob at evaluation time to a stable store path — avoids cross-compile
+  # path resolution issues where ../blob resolves differently in pkgs vs
+  # buildPackages contexts.
+  armbianFip = builtins.toFile "armbian-u-boot.bin" (builtins.readFile ../blob/armbian-u-boot.bin);
 in
 final: prev: {
   # Prebuilt U-Boot FIP for Odroid C4/HC4 with ext4 support.
@@ -30,17 +32,16 @@ final: prev: {
     # Prebuilt FIP from Armbian distribution — raw binary, not an archive
     src = armbianFip;
 
-    # Skip unpack phase since this is a raw binary, not a tarball/zip
-    unpackPhase = "true";
+    # Skip unpack and build phases since this is a raw binary, not a tarball/zip
+    dontConfigure = true;
+    dontBuild = true;
+    dontUnpack = true;
+    dontFixup = true;
 
     installPhase = ''
       mkdir -p $out
       cp $src u-boot.bin
     '';
-
-    dontConfigure = true;
-    dontBuild = true;
-    dontFixup = true;
 
     meta = {
       description = "U-Boot FIP for Odroid HC4 with ext4 support";

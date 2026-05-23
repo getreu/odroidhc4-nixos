@@ -41,9 +41,37 @@
       # Build SD image for the Odroid HC4.
       # Uses finalSdImage derivation which assembles the single-partition
       # image (FIP at sector 1 + ext4 root) from the sd-image rootfs.
-      # Always build for aarch64-linux since the kernel Image is only
-      # produced for aarch64 (x86_64 produces bzImage instead).
-      mkSdImage = buildSystem: (mkNixosSystem "aarch64-linux" { }).config.system.build.finalSdImage;
+      #
+      # system = buildSystem: the HOST system (x86_64 on your machine)
+      # crossSystem = aarch64: the TARGET architecture (what gets built)
+      # This lets Nix compile aarch64 kernel/initrd on an x86_64 host.
+      mkSdImage =
+        buildSystem:
+        let
+          crossSystem =
+            if buildSystem == "x86_64-linux" then
+              {
+                config = "aarch64-unknown-linux-gnu";
+                system = "aarch64-linux";
+              }
+            else
+              null;
+        in
+        (nixpkgs.lib.nixosSystem {
+          system = buildSystem;
+          specialArgs = {
+            inherit nixpkgs odroidOverlay;
+            sdImageModule = import (nixpkgs + "/nixos/modules/installer/sd-card/sd-image.nix");
+          };
+          modules = [
+            ./configuration.nix
+            {
+              nixpkgs.overlays = [ odroidOverlay ];
+              nixpkgs.config.allowUnfree = true;
+            }
+          ]
+          ++ (if crossSystem != null then [ { nixpkgs.crossSystem = crossSystem; } ] else [ ]);
+        }).config.system.build.finalSdImage;
 
     in
     {

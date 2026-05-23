@@ -4,8 +4,7 @@
   pkgs,
   sdImageModule,
   ...
-}: {
-
+}:
 let
   dtbFile = "meson-sm1-odroid-hc4.dtb";
 
@@ -45,10 +44,10 @@ let
 
   # Prebuilt Armbian FIP — magic bytes f0 f1 2e ef
   # (mainline U-Boot with ext4 support, not Hardkernel FAT32-only)
-  uBootFip = pkgs.u-boot-odroid-c4;
-
+  # Use buildPackages so it resolves to the native x86_64 path during
+  # cross-compilation (pkgs.u-boot-odroid-c4 gets a broken cross-suffix).
+  uBootFip = pkgs.buildPackages.u-boot-odroid-c4;
 in
-
 {
   system.stateVersion = "25.11";
 
@@ -135,7 +134,8 @@ in
       ''
         set -e
 
-        img=$out/odroid-hc4-nixos.img
+        # Build image in sandbox $TMPDIR, then copy to $out at the end
+        img=$TMPDIR/odroid-hc4-nixos.img
 
         # Get the compressed rootfs from sd-image
         zstd -d --no-progress "${config.sdImage.rootFilesystemImage}" -o ./root-fs.img
@@ -162,8 +162,11 @@ in
         # Write root filesystem into partition area
         dd if=./root-fs.img of=$img bs=512 seek=$partitionStart conv=notrunc
 
-        # Compress the final image
-        zstd -f $img -o $out/odroid-hc4-nixos.img.zst
+        # Compress the final image in TMPDIR (writable sandbox)
+        zstd -f $img -o $img.zst
+
+        # Copy compressed result to output store path
+        cp $img.zst $out/odroid-hc4-nixos.img.zst
 
         echo "=========================================="
         echo "SD image built successfully"
