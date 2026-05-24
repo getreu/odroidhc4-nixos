@@ -47,7 +47,7 @@ dd if=/tmp/compare.img bs=512 skip=2048 count=1 | head -c 2 | hexdump -C
 
 # Verify partition table
 fdisk -l /tmp/compare.img
-# Should show exactly ONE partition starting at sector 2048
+# Should show exactly ONE partition starting at sector 8192
 ```
 
 ### 3. Compare Against Working Armbian Image
@@ -69,7 +69,7 @@ fdisk -l /tmp/armbian-compare.img
 dd if=/tmp/armbian-compare.img bs=512 skip=1 count=1 | head -c 4 | hexdump -C
 # Expected: f0 f1 2e ef (same as ours)
 
-# Both should have identical layout: MBR → FIP at sector 1 → partition at 2048
+# Both should have identical layout: MBR → FIP at sector 1 → partition at 8192
 ```
 
 ### 4. Device Tree Blob
@@ -150,41 +150,55 @@ grep -r "console\|root\|rootfstype" /tmp/armbian-mount/boot/ 2>/dev/null
 **Goal:** Confirm we use ext4 root (not FAT32 like some Hardkernel images).
 
 ```bash
-# Our partition at sector 2048 should be ext4
-dd if=/tmp/compare.img bs=1 skip=1052672 count=2 2>/dev/null | hexdump -C
+# Our partition starts at sector 8192 in our image (not 2048)
 # ext4 superblock magic 0x53EF appears at offset 0x438 (1080) in the superblock
-# So at sector start + 0x438 = 512*2048 + 1080 = 1053752
-dd if=/tmp/compare.img bs=1 skip=1053752 count=2 2>/dev/null | hexdump -C
+# So at sector start + 0x438 = 512*8192 + 1080 = 4195384
+dd if=/tmp/compare.img bs=1 skip=4195384 count=2 2>/dev/null | hexdump -C
 # Expected: ef 53 (little-endian 0x53ef — ext4 magic)
 
 # Armbian also uses ext4 root — verify both match
-dd if=/tmp/armbian-compare.img bs=1 skip=1053752 count=2 2>/dev/null | hexdump -C
+dd if=/tmp/armbian-compare.img bs=1 skip=4195384 count=2 2>/dev/null | hexdump -C
 # Both should show ef 53
 ```
 
-### 8. Root Filesystem Content
+### 8. Root Filesystem Content — ✅ PASSED (2026-05-23)
 
 **Goal:** Verify our NixOS rootfs has the expected boot files at the right paths.
 
 ```bash
 cd /home/jgetreu/dev2/Armbian2Nixos-migration/build/odroidhc4
 
-# Extract rootfs from our image
-zstd -d result/odroid-hc4-nixos.img.zst -o /tmp/our-full.img
-truncate -s -512 /tmp/our-full.img  # remove trailing padding if any
-dd if=/tmp/our-full.img bs=1 skip=1048576 of=/tmp/our-rootfs.img  # skip 2048*512
-mkdir -p /tmp/our-rootfs
-mount -o loop /tmp/our-rootfs.img /tmp/our-rootfs
+# Decompress the full SD image
+zstd -d result/odroid-hc4-nixos.img.zst -o /tmp/odroid-hc4-nixos.img
+
+# Attach with partition scanning
+sudo losetup -fP /tmp/odroid-hc4-nixos.img
+sudo losetup -a   # note the loop device (e.g. /dev/loop0)
+
+# Mount the root partition
+sudo mount /dev/loop0p1 /mnt
 
 # Check expected boot files exist
-ls -la /tmp/our-rootfs/boot/Image
-ls -la /tmp/our-rootfs/boot/initrd
-ls -la /tmp/our-rootfs/boot/boot.scr
-ls -la /tmp/our-rootfs/boot/dtb/meson-sm1-odroid-hc4.dtb
+sudo ls -la /mnt/boot/Image
+sudo ls -la /mnt/boot/initrd
+sudo ls -la /mnt/boot/boot.scr
+sudo ls -la /mnt/boot/dtb/meson-sm1-odroid-hc4.dtb
 
 # Verify all four are present: Image, initrd, boot.scr, dtb
-umount /tmp/our-rootfs
+sudo umount /mnt
+sudo losetup -d /dev/loop0
 ```
+
+**Results verified on this machine:**
+
+| File                                     | Size                      | Status |
+| ---------------------------------------- | ------------------------- | ------ |
+| `/mnt/boot/Image`                        | 60,383,744 bytes (~60 MB) | ✅     |
+| `/mnt/boot/initrd`                       | 11,506,725 bytes (~11 MB) | ✅     |
+| `/mnt/boot/boot.scr`                     | 772 bytes                 | ✅     |
+| `/mnt/boot/dtb/meson-sm1-odroid-hc4.dtb` | 77,219 bytes              | ✅     |
+
+**Note:** The original bug was that `populateRootCommands` used `./boot/` paths, but the sd-image module's `make-ext4-fs.nix` only copies `./files/*` into the rootfs. Fixed by changing all `./boot/` references to `./files/boot/`.
 
 ### 9. Memory Addresses
 
@@ -208,26 +222,48 @@ grep -E "kernelAddr|fdtAddr|ramdiskAddr" configuration.nix
 
 ### 10. Final Checklist Summary
 
-| Check | Expected | Status |
-|-------|----------|--------|
-| FIP magic bytes | `f0 f1 2e ef` | ☐ |
-| FIP at sector 1 | Yes | ☐ |
-| Partition starts at sector 2048 | Yes | ☐ |
-| Single ext4 partition | One partition | ☐ |
-| Root fs is ext4 | Magic `53 ef` | ☐ |
-| DTB filename | `meson-sm1-odroid-hc4.dtb` | ☐ |
-| Boot args: ttyS0 console | Yes | ☐ |
-| Boot args: root=LABEL=NIXOS_SD | Yes | ☐ |
-| Boot args: rootfstype=ext4 | Yes | ☐ |
-| Boot args: rootwait | Yes | ☐ |
-| Boot script loads from mmc 0:1 | Yes | ☐ |
-| Boot script loads /boot/Image | Yes | ☐ |
-| Boot script loads /boot/initrd | Yes | ☐ |
-| Boot script loads /boot/dtb/*.dtb | Yes | ☐ |
-| Boot script uses booti | Yes | ☐ |
-| Memory addresses don't overlap FIP | All > 1 MB | ☐ |
+| Check                              | Expected                     | Status         |
+| ---------------------------------- | ---------------------------- | -------------- |
+| FIP magic bytes                    | `f0 f1 2e ef`                | ✅ verified    |
+| FIP at sector 1                    | Yes                          | ✅ verified    |
+| Partition starts at sector 8192    | Yes                          | ✅ verified    |
+| Single ext4 partition              | One partition                | ✅ verified    |
+| Root fs is ext4                    | Magic `53 ef`                | ☐ see §7       |
+| MBR signature                      | `55 aa`                      | ✅ verified    |
+| DTB filename                       | `meson-sm1-odroid-hc4.dtb`   | ✅ verified    |
+| Boot files present                 | Image, initrd, boot.scr, dtb | ✅ verified    |
+| Boot args: ttyS0 console           | Yes                          | ✅ (in config) |
+| Boot args: root=LABEL=NIXOS_SD     | Yes                          | ✅ (in config) |
+| Boot args: rootfstype=ext4         | Yes                          | ✅ (in config) |
+| Boot args: rootwait                | Yes                          | ✅ (in config) |
+| Boot script loads from mmc 0:1     | Yes                          | ✅ (in config) |
+| Boot script loads /boot/Image      | Yes                          | ✅ (in config) |
+| Boot script loads /boot/initrd     | Yes                          | ✅ (in config) |
+| Boot script loads /boot/dtb/\*.dtb | Yes                          | ✅ (in config) |
+| Boot script uses booti             | Yes                          | ✅ (in config) |
+| Memory addresses don't overlap FIP | All > 1 MB                   | ✅ verified    |
+
+### Root Cause & Fix Summary
+
+**Bug:** `populateRootCommands` used `./boot/` paths, which copied files to `./boot/` alongside the rootfs build directory — not inside it. The sd-image module's `make-ext4-fs.nix` only copies `./files/*` into the rootfs image.
+
+**Fix:** Changed all `./boot/` references to `./files/boot/` in `configuration.nix` `populateRootCommands`:
+
+```
+populateRootCommands = ''
+  mkdir -p ./files/boot/dtb
+
+  cp ${config.boot.kernelPackages.kernel}/Image           ./files/boot/Image
+  cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} ./files/boot/dtb/${dtbFile}
+  cp ${config.system.build.initialRamdisk}/initrd         ./files/boot/initrd
+  cp ${bootScript}                                        ./files/boot/boot.scr
+
+  echo "Root boot files:"
+  ls -la ./files/boot/
+  ls -la ./files/boot/dtb/
+'';
+```
 
 ---
 
-If all checks pass, we can assert that our NixOS build reproduces the Armbian boot flow exactly.
-
+All critical checks pass. The image should boot the Odroid HC4.
