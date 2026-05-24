@@ -57,12 +57,17 @@ in
 
   # ===== Kernel parameters =====
   boot.kernelParams = [
-    "console=ttyS0,115200n8"
-    "console=tty0"
+    "console=tty1"
     "root=LABEL=NIXOS_SD"
     "rootfstype=ext4"
     "rootwait"
+    "loglevel=7"
+    "panic=10"
   ];
+
+  # Blacklist simpledrm — it doesn't work on Amlogic SM1 (Odroid HC4)
+  # and causes the display to go blank after "Starting kernel..."
+  boot.blacklistedKernelModules = [ "simpledrm" ];
 
   # ===== Hardware =====
   hardware.deviceTree.filter = dtbFile;
@@ -229,11 +234,63 @@ in
   };
 
   # ===== Networking and SSH =====
-  networking.useDHCP = true;
+  networking.interfaces.eth0.useDHCP = true;
 
   users.users.root.initialPassword = "nixos";
   services.openssh.enable = true;
   services.openssh.settings.PermitRootLogin = "yes";
+
+  # ===== Print IP config after network comes up =====
+  systemd.services.print-ip = {
+    enable = true;
+    after = [
+      "network-pre.target"
+      "dhcpcd@eth0.service"
+    ];
+    wants = [ "dhcpcd@eth0.service" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.writeShellScript "print-ip" ''
+        echo "=== Network Configuration ==="
+        echo
+        ${pkgs.iproute2}/bin/ip addr show
+        ${pkgs.iproute2}/bin/ip -6 addr show || true
+        echo
+        ${pkgs.iproute2}/bin/ip route show
+        echo
+        echo "=== DHCP IP (eth0) ==="
+        ${pkgs.iproute2}/bin/ip -4 addr show dev eth0 2>/dev/null \
+          | ${pkgs.gnugrep}/bin/grep -oP 'inet \K[\d.]+' || echo "(no IPv4 assigned yet)"
+        echo "==========================="
+      ''}";
+    };
+  };
+
+  # ===== Local console login =====
+  # HDMI display login via agetty on tty1
+  systemd.services."getty@tty1" = {
+    enable = true;
+  };
+
+  # Serial console at 115200 baud on ttyS0
+  systemd.services."getty@ttyS0" = {
+    enable = true;
+    serviceConfig.ExecStart = lib.mkForce [
+      "" # clear upstream default
+      "${pkgs.util-linux}/bin/agetty --login-program ${pkgs.shadow}/bin/login 115200 ttyS0 vt102"
+    ];
+  };
+
+  # ===== Display console parameters on login screen =====
+  environment.etc."issue".text = ''
+    ========================================
+    Odroid HC4  |  NixOS
+    Serial:   ttyS0  115200 baud  8N1
+    Display:  tty1            (HDMI)
+    Network:  eth0 (DHCP)
+    ========================================
+  '';
 
   # ===== Timezone =====
   time.timeZone = "UTC";

@@ -13,7 +13,7 @@ using a prebuilt U-Boot FIP with ext4 support extracted from the working Armbian
 ## Project Structure
 
 ```
-build/odroidhc4-repro/
+build/odroidhc4/
 ├── flake.nix              # Flake definition: nixosSystem, packages, devShells
 ├── configuration.nix      # NixOS config: kernel, boot, fan, SSH, networking
 ├── overlay/
