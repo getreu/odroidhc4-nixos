@@ -118,12 +118,18 @@ in
   # The sd-image module always creates a 2-partition layout (FAT32 + ext4).
   # We reuse its rootfs but assemble a custom single-partition image.
   #
-  # Partition layout:
-  #   Sector 0:     MBR (1 sector)
-  #   Sectors 1+:   U-Boot FIP (132 KB, magic bytes f0 f1 2e ef)
-  #   Sectors 2048+: Single ext4 partition (root filesystem)
+  # Partition layout (matching Armbian reference):
+  #   Sector 0:     MBR (dos partition table, type 0x83 Linux, sig 0x55aa)
+  #   Sectors 1-2586: U-Boot FIP (~1.3 MB, magic bytes f0 f1 2e ef)
+  #   Sectors 8192+:  Single ext4 partition (root filesystem)
   #
   # No FAT32 partition. All boot files live on ext4 at /boot/.
+  #
+  # Fixes:
+  #   1. MBR now has valid partition table (type 0x83 Linux, sig 0x55aa)
+  #      (was entirely zeros — no boot code, no partition table)
+  #   2. Partition starts at sector 8192 (was 2048) — avoids FIP overlap
+  #      FIP occupies sectors 1..2586 (~1.3MB); partition at 8192 is clear.
   system.build.finalSdImage = pkgs.stdenv.mkDerivation {
     name = "odroid-hc4-final-sd-image";
     src = null;
@@ -131,7 +137,10 @@ in
     dontConfigure = true;
     dontBuild = true;
     dontFixup = true;
-    nativeBuildInputs = with pkgs; [ zstd ];
+    nativeBuildInputs = with pkgs; [
+      zstd
+      nix
+    ];
 
     # Disable sandbox — $out is read-only in sandboxed builds.
     # This is safe since we're only writing image data, not executing anything.
@@ -150,7 +159,8 @@ in
       rootSizeBlocks=$(( (rootSizeBytes + 511) / 512 ))
 
       # Constants
-      partitionStart=2048
+      # Changed from 2048 to 8192 to avoid FIP overlap (FIP occupies ~2586 sectors)
+      partitionStart=8192
       totalSectors=$(( rootSizeBlocks + partitionStart ))
       imageSize=$(( totalSectors * 512 ))
 
@@ -159,12 +169,46 @@ in
 
       img=./odroid-hc4-nixos.img
 
-      # Create image file
+      # Create image file (all zeros)
       truncate -s $imageSize $img
+
+      # === Write MBR to sector 0 ===
+      # Builds the 512-byte MBR binary using printf and dd.
+      # Layout:
+      #   0x000-0x1BD: Boot code padding (446 bytes, zeros)
+      #   0x1BE-0x1CD: Partition entry (16 bytes, type 0x83 Linux)
+      #   0x1CE-0x1FD: Unused entries (48 bytes, zeros)
+      #   0x1FE-0x1FF: MBR signature 0x55 0xAA
+      #
+      # Partition entry (at offset 0x1BE = 446):
+      #   [0]:    0x80 — active / bootable (offset 446)
+      #   [1-3]:  CHS start (zeros, offset 447-449)
+      #   [4]:    0x83 — Linux (ext4) (offset 450)
+      #   [5-7]:  CHS end (zeros, offset 451-453)
+      #   [8-11]: LBA start (little-endian, offset 454-457)
+      #   [12-15]: Partition size (little-endian, offset 458-461)
+
+      # Zero out entire sector first
+      dd if=/dev/zero of=$img bs=512 seek=0 count=1 conv=notrunc
+
+      # Active byte + CHS start (3 bytes) + partition type (0x83) = 5 bytes at offset 446
+      printf '\x80\x00\x00\x00\x83' | dd of=$img bs=1 seek=446 conv=notrunc 2>/dev/null
+
+      # CHS end (3 zeros at offset 451-453)
+      dd if=/dev/zero bs=1 count=3 of=$img seek=451 conv=notrunc 2>/dev/null
+
+      # LBA start (little-endian at offset 454-457)
+      printf "\x$(printf '%02x' $(( (partitionStart / 1) % 256 )))\x$(printf '%02x' $(( (partitionStart / 256) % 256 )))\x$(printf '%02x' $(( (partitionStart / 65536) % 256 )))\x$(printf '%02x' $(( (partitionStart / 16777216) % 256 )))" | dd of=$img bs=1 seek=454 conv=notrunc 2>/dev/null
+
+      # Partition size (little-endian at offset 458-461)
+      printf "\x$(printf '%02x' $(( (rootSizeBlocks / 1) % 256 )))\x$(printf '%02x' $(( (rootSizeBlocks / 256) % 256 )))\x$(printf '%02x' $(( (rootSizeBlocks / 65536) % 256 )))\x$(printf '%02x' $(( (rootSizeBlocks / 16777216) % 256 )))" | dd of=$img bs=1 seek=458 conv=notrunc 2>/dev/null
+
+      # MBR signature at offset 510-511
+      printf '\x55\xAA' | dd of=$img bs=1 seek=510 conv=notrunc 2>/dev/null
 
       # Write U-Boot FIP to sector 1 (right after MBR)
       # Magic bytes: f0 f1 2e ef (mainline U-Boot FIP with ext4 support)
-      dd if=${uBootFip}/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
+      dd if=${uBootFip}/bin/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
 
       # Write root filesystem into partition area
       dd if=./root-fs.img of=$img bs=512 seek=$partitionStart conv=notrunc
@@ -176,7 +220,7 @@ in
       echo "=========================================="
       echo "SD image built successfully"
       echo "  FIP   at sector 1 (magic: f0 f1 2e ef)"
-      echo "  Root  at sector 2048 (ext4)"
+      echo "  Root  at sector 8192 (ext4)"
       echo "  Size  : $(ls -lh $out | awk '{print $5}')"
       echo "=========================================="
     '';
