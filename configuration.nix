@@ -13,7 +13,9 @@ let
   fdtAddr = "0x04080000";
   ramdiskAddr = "0x32000000";
 
-  # Boot script — loads from ext4 partition at /boot/.
+  # Boot script — loads from ext4 partition (partition 1 = rootfs).
+  # boot.scr must be at the root of the first partition so U-Boot finds it.
+  # U-Boot's load command uses paths relative to the filesystem root.
   bootScript =
     pkgs.runCommand "boot.scr"
       {
@@ -30,15 +32,16 @@ let
             echo --------------------------------------------
             setenv bootargs "console=ttyS0,115200n8 console=tty0 root=LABEL=NIXOS_SD rw rootwait rootfstype=ext4"
             echo Loading kernel...
-            load mmc 0:1 ${kernelAddr} /boot/Image
+            load mmc 0:1 ${kernelAddr} /Image
             echo Loading device tree...
-            load mmc 0:1 ${fdtAddr} /boot/dtb/${dtbFile}
+            load mmc 0:1 ${fdtAddr} /dtb/${dtbFile}
             echo Loading initrd...
-            load mmc 0:1 ${ramdiskAddr} /boot/initrd
-            setenv ramdisk_size ''${filesize}
+            load mmc 0:1 ${ramdiskAddr} /initrd
+            setenv initrd_size ''${filesize}
             echo ============================================
             echo Booting at kernel=${kernelAddr} initrd=${ramdiskAddr} fdt=${fdtAddr}
-            booti ${kernelAddr} ${ramdiskAddr}:''${ramdisk_size} ${fdtAddr}
+            echo initrd_size=''${initrd_size}
+            booti ${kernelAddr} ${ramdiskAddr}:''${initrd_size} ${fdtAddr}
           ''} $out;
       '';
 
@@ -57,20 +60,17 @@ in
 
   # ===== Kernel parameters =====
   boot.kernelParams = [
-    "console=tty1"
+    "console=tty0"
     "root=LABEL=NIXOS_SD"
     "rootfstype=ext4"
     "rootwait"
-    "loglevel=7"
-    "panic=10"
   ];
-
-  # Blacklist simpledrm — it doesn't work on Amlogic SM1 (Odroid HC4)
-  # and causes the display to go blank after "Starting kernel..."
-  boot.blacklistedKernelModules = [ "simpledrm" ];
 
   # ===== Hardware =====
   hardware.deviceTree.filter = dtbFile;
+
+  # Ethernet: stmmac (Synopsys DesignWare MAC) needed for meson-g12a-dwmac
+  boot.initrd.kernelModules = [ "stmmac" ];
 
   hardware.fancontrol.enable = lib.mkDefault true;
   hardware.fancontrol.config = lib.mkDefault ''
@@ -106,18 +106,19 @@ in
 
     # ===== Populate root filesystem with NixOS closure + boot files =====
     # The sd-image module creates ./files/ and copies ./files/* to the root of
-    # the ext4 image at build time. So we write our boot files into ./files/boot/.
+    # the ext4 image at build time. U-Boot needs boot files at the partition
+    # root (/, not /boot/) since its 'load' command uses fs-relative paths.
     populateRootCommands = ''
-      mkdir -p ./files/boot/dtb
+      mkdir -p ./files/dtb
 
-      cp ${config.boot.kernelPackages.kernel}/Image           ./files/boot/Image
-      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} ./files/boot/dtb/${dtbFile}
-      cp ${config.system.build.initialRamdisk}/initrd        ./files/boot/initrd
-      cp ${bootScript}                                        ./files/boot/boot.scr
+      cp ${config.boot.kernelPackages.kernel}/Image              ./files/Image
+      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} ./files/dtb/${dtbFile}
+      cp ${config.system.build.initialRamdisk}/initrd           ./files/initrd
+      cp ${bootScript}                                           ./files/boot.scr
 
       echo "Root boot files:"
-      ls -la ./files/boot/
-      ls -la ./files/boot/dtb/
+      ls -la ./files/
+      ls -la ./files/dtb/
     '';
   };
 
@@ -234,7 +235,14 @@ in
   };
 
   # ===== Networking and SSH =====
-  networking.interfaces.eth0.useDHCP = true;
+  # Enable systemd-networkd for DHCP on eth0 (modern approach)
+  networking.useNetworkd = true;
+  systemd.network.enable = true;
+  systemd.network.networks.eth0 = {
+    matchConfig.Name = "eth0";
+    networkConfig.DHCP = "yes";
+    linkConfig.RequiredForOnline = "yes";
+  };
 
   users.users.root.initialPassword = "nixos";
   services.openssh.enable = true;
@@ -244,10 +252,10 @@ in
   systemd.services.print-ip = {
     enable = true;
     after = [
-      "network-pre.target"
-      "dhcpcd@eth0.service"
+      "network-online.target"
+      "systemd-networkd.service"
     ];
-    wants = [ "dhcpcd@eth0.service" ];
+    wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
       Type = "oneshot";
