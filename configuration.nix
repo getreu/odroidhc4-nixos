@@ -100,6 +100,8 @@ in
     expandOnBoot = true;
 
     # ===== Populate root filesystem with NixOS closure + boot files =====
+    # The sd-image module creates ./files/ and copies ./files/* to the root of
+    # the ext4 image at build time. So we write our boot files into ./files/boot/.
     populateRootCommands = ''
       mkdir -p ./files/boot/dtb
 
