@@ -1,269 +1,404 @@
-﻿---
-title: README
-subtitle: ""
-author: Jgetreu
-date: 2026-05-18
-lang: en-US
-sort_tag: ""
----
+# NixOS on Odroid HC4 — Reproducible SD Image
 
-# Reproducible Odroid HC4 NixOS SD Image
+Build a fully reproducible NixOS SD image for the Odroid HC4 (and compatible ODROID-C4),
+using a prebuilt U-Boot FIP with ext4 support extracted from the working Armbian image.
 
-## Goal
+## Prerequisites
 
-Build a **fully reproducible** NixOS SD image for the Odroid HC4 (and compatible C4),
-where the bootloader is sourced from Hardkernel's official prebuilt firmware — not
-corrupted LibreELEC blobs, not hardcoded store paths.
-
-## The Solution: Hardkernel Official Firmware
-
-We now use Hardkernel's **official prebuilt firmware** for the ODROID-C4:
-
-- **Source**: `https://dn.odroid.com/RK809/ODROID-C4/U-boot/u-boot-odroidc4-189.tar.gz`
-- **Released**: 2023-01-10 (rev 1.89)
-- **Contents**: Already-assembled FIP image (872,304 bytes), ready for SD card flashing
-
-No blob assembly. No `aml_encrypt_g12a`. No cross-compilation. Just a verified tarball
-and a file copy.
+- A **x86_64 Linux machine** with [Nix](https://nixos.org/download) installed and flakes enabled
+- **Cross-compilation** works out of the box — the aarch64 kernel, initrd, and device tree are
+  built on your x86_64 host. No QEMU emulation needed.
+- An SD card of **at least 8 GB** (32 GB recommended)
 
 ## Project Structure
 
 ```
 build/odroidhc4-repro/
-├── flake.nix                     # Flake: nixosSystem, packages, devShells, checks
-├── configuration.nix             # NixOS config: SD image, fan, SSH, extlinux
+├── flake.nix              # Flake definition: nixosSystem, packages, devShells
+├── configuration.nix      # NixOS config: kernel, boot, fan, SSH, networking
 ├── overlay/
-│   └── odroid-c4.nix             # U-Boot derivation (51 lines, zero deps)
-└── README.md                     # This file
+│   └── odroid-c4.nix      # U-Boot FIP package (prebuilt from Armbian)
+└── blob/
+    └── armbian-fip-odroid-hc4.bin  # Prebuilt FIP binary (1.3 MB)
 ```
 
-### The Overlay (`overlay/odroid-c4.nix`)
+| File                              | Purpose                                                          |
+| --------------------------------- | ---------------------------------------------------------------- |
+| `flake.nix`                       | Flake: defines `#sdImage`, `#u-boot`, `#odroid-hc4` NixOS config |
+| `configuration.nix`               | NixOS system config: kernel, boot script, fan, SSH               |
+| `overlay/odroid-c4.nix`           | Defines `u-boot-odroid-c4` from the prebuilt FIP                 |
+| `blob/armbian-fip-odroid-hc4.bin` | U-Boot FIP with ext4 support, extracted from Armbian             |
 
-```nix
-# Source: Hardkernel official firmware tarball
-u-boot-odroid-c4-src = final.fetchurl {
-  url = "https://dn.odroid.com/RK809/ODROID-C4/U-boot/u-boot-odroidc4-189.tar.gz";
-  sha256 = "sha256-ye7bEEVS/arUJDiS53tZYddmVGRfl8Bf6dGKa4sDYgQ=";
-};
+## How It Works
 
-# Package: extracts u-boot.bin from the tarball
-u-boot-odroid-c4 = final.stdenv.mkDerivation {
-  src = final.u-boot-odroid-c4-src;
-  installPhase = ''
-    mkdir -p $out
-    cp ${src}/sd_fuse/u-boot.bin $out/u-boot.bin
-  '';
-  dontConfigure = true;
-  dontBuild = true;
-  dontFixup = true;
-};
+The Odroid HC4 uses an Amlogic G12A (S905X3) SoC that requires a **Firmware Image Package (FIP)**
+at the start of the SD card. This FIP contains:
+
+1. **BL2** — Bootloader stage 2
+2. **BL30** — TrustZone firmware
+3. **BL31** — Arm Trusted Firmware
+4. **BL33** — U-Boot v2025.04 with `odroid-c4_defconfig` (enables ext4)
+
+These are signed/encrypted with `aml_encrypt_g12a` and assembled into a single FIP binary.
+
+**We don't build this ourselves.** We use the exact FIP extracted from the working Armbian
+SD image — verified to boot on HC4 hardware. This is defined in `overlay/odroid-c4.nix` as a
+Nix derivation that copies the prebuilt binary into the Nix store.
+
+### SD Image Layout
+
+```
+Sector 0:     MBR (MBR partition table, type 0x83 Linux, sig 0x55aa)
+Sectors 1–2586:  U-Boot FIP (~1.3 MB, magic: f0 f1 2e ef)
+Sectors 2587–8191: Unused gap
+Sectors 8192+:     Single ext4 partition (NixOS root filesystem)
 ```
 
-### Why This Works
+**No FAT32 partition.** All boot files live on ext4 at `/boot/`:
 
-1. **Reproducible** — hash-verified source, deterministic output
-2. **Sandboxed** — no `enableSandbox = false`, no host path references
-3. **Simple** — 51 lines, zero build dependencies
-4. **Official** — from Hardkernel themselves, not a third-party fork
-5. **Compatible** — the ODROID-C4 and HC4 share the same SoC (Amlogic G12A/S905X3)
+| File                                 | Source                               | Purpose                              |
+| ------------------------------------ | ------------------------------------ | ------------------------------------ |
+| `/boot/Image`                        | Kernel output                        | aarch64 Linux kernel                 |
+| `/boot/initrd`                       | `config.system.build.initialRamdisk` | Initramfs with Nix store             |
+| `/boot/dtb/meson-sm1-odroid-hc4.dtb` | Kernel dtbs                          | Device tree for HC4                  |
+| `/boot/boot.scr`                     | U-Boot mkimage                       | Boot script (compiled from boot.cmd) |
 
-## Build Instructions
+The boot script (U-Boot's `boot.cmd`) sets boot arguments and loads the kernel/initrd/DTB from
+the ext4 partition at specific memory addresses to avoid FIP overlap:
+
+```
+setenv bootargs "console=ttyS0,115200n8 console=tty0 root=LABEL=NIXOS_SD rw rootwait rootfstype=ext4"
+load mmc 0:1 0x34000000 /boot/Image
+load mmc 0:1 0x04080000 /boot/dtb/meson-sm1-odroid-hc4.dtb
+load mmc 0:1 0x32000000 /boot/initrd
+booti 0x34000000 0x32000000 0x04080000
+```
+
+Memory addresses are chosen well above 1.3 MB (FIP size) to avoid conflict with the FIP stored
+at sector 1.
+
+### Build Pipeline
+
+```
+configuration.nix (NixOS config)
+  ├── sd-image module → creates ext4 rootfs with Nix store closure
+  ├── populateRootCommands → copies boot files into ./files/boot/
+  └── make-ext4-fs.nix → creates compressed ext4-fs.img.zst
+
+overlay/odroid-c4.nix
+  └── u-boot-odroid-c4 → copies prebuilt FIP binary
+
+system.build.finalSdImage (mkDerivation in flake.nix):
+  1. Decompress ext4-fs.img.zst
+  2. Create blank image file
+  3. Write MBR to sector 0
+  4. Write U-Boot FIP to sector 1
+  5. Write ext4 rootfs starting at sector 8192
+  6. Compress with zstd
+```
+
+**Why `./files/boot/` and not `./boot/`?** This is the critical detail. The NixOS
+`make-ext4-fs.nix` module creates a `./files/` directory, runs `populateRootCommands` inside it,
+then copies `./files/*` into the rootfs image. Using `./boot/` instead would place the boot
+files _alongside_ the rootfs build directory — never making it into the final image.
+
+## Building
+
+### Quick Start
 
 ```bash
 cd build/odroidhc4-repro
 
-# Build U-Boot only (fast — ~5 seconds)
-nix build .#u-boot
+# Validate the configuration evaluates correctly (fast)
+nix flake show
+nix build .#checks.x86_64-linux.nixosConfig
 
-# Verify the output
-ls -la result/u-boot.bin
-sha256sum result/u-boot.bin
-# Expected: c5535a03f5399fdd574c4e9c2c94fa554d5adf9570dac88a4999800431d6ee58
+# Build the SD image (cross-compiles aarch64 on your x86_64 host)
+nix build .#sdImage
 
-# Check and evaluate the build configuration (fast)
-nix flake check
-nix build .#checks.x86_64-linux.nixosConfig 2>&1
-
-# Build the full SD image (2-3 hours minutes depending on build system)
-nohup nix build .#sdImage > build.log 2>&1 &
-
-# Open a dev shell for editing
-nix develop
+# The result is at:
+ls -la result/odroid-hc4-nixos.img.zst
 ```
 
-## Using the Resulting Image
+### Full Build Steps
 
-After the build completes, the compressed SD image is available at:
+The build does two main things:
+
+1. **Cross-compiles the aarch64 NixOS system** (kernel + initrd + device tree + Nix store)
+   - Uses `nixpkgs.crossSystem = "aarch64-unknown-linux-gnu"`
+   - Takes the most time (30 min – 2 hours depending on hardware)
+
+2. **Assembles the final SD image** (MBR + FIP + ext4 rootfs + zstd compression)
+   - Runs on the host architecture, very fast (a few seconds)
+
+### Build Artifacts
+
+After a successful build:
 
 ```
-result/sd-image/nixos-image-sd-card-*.img.zst
+result/
+└── odroid-hc4-nixos.img.zst   ← Compressed SD image (ready to flash)
 ```
 
-For example: `result/sd-image/nixos-image-sd-card-25.11.20260514.d7a713c-aarch64-linux.img.zst`
+The uncompressed image is approximately 2.7 GB for a minimal system.
 
-`d7a713c` is the git commit hash of the nixpkgs revision (used in the filename for reproducibility tracking).
+## Flashing
 
-### Flash to SD Card
+### Step 1: Identify Your SD Card
 
-1. **Identify your SD card** — ensure you select the correct device:
+```bash
+lsblk
+# Look for your SD card (15–32 GB typically).
+# Common device names: /dev/sdX or /dev/mmcblk0
+#
+# Example output:
+# sda    ← Your SD card (not /dev/nvme0n1 — that's your system disk!)
+# ├─sda1
+# └─sda2
+# nvme0n1 ← Your system disk — DO NOT WRITE HERE
+```
 
-   ```bash
-   lsblk
-   # Example: /dev/sdX or /dev/mmcblk0
-   ```
+### Step 2: Decompress the Image
 
-2. **Flash the image** (replace `/dev/sdX` with your actual device):
+```bash
+cd result
 
-   This lasts some minutes depending on your SD card.
+# Decompress to a temporary file (creates a ~2.7 GB file)
+zstd -d odroid-hc4-nixos.img.zst -o /tmp/odroid-hc4-nixos.img
+```
 
-   ```bash
-   cd odroidhc4/result/sd-image
-   SD_CARD=/dev/sdX
-   IMG=$(ls nixos-image-sd-card-*.img.zst)
+### Step 3: Write to SD Card
 
-   # Print hash of the uncompressed image (optional)
-   zstd -dc "$IMG" | sha256sum
+```bash
+# ⚠️ REPLACE /dev/sdX WITH YOUR ACTUAL SD CARD DEVICE!
+# Double-check with lsblk before running this command.
 
-   # Copy the image on the SD card
-   zstd -dc "$IMG" | sudo dd of="$SD_CARD" bs=4M status=progress conv=fsync
-   ```
+sudo dd if=/tmp/odroid-hc4-nixos.img bs=1M status=progress of=/dev/sdX conv=fsync
+```
 
-### First Boot
+### Step 4: Verify (Optional)
+
+```bash
+# Detach and check the image layout
+sudo losetup -fP /tmp/odroid-hc4-nixos.img
+sudo losetup -a    # note the loop device
+
+# Verify MBR signature (should be 55 aa)
+sudo dd if=/tmp/odroid-hc4-nixos.img bs=512 count=1 | tail -c 2 | hexdump -C
+# Expected: 55 aa
+
+# Verify FIP magic (should be f0 f1 2e ef)
+sudo dd if=/tmp/odroid-hc4-nixos.img bs=512 skip=1 count=1 | head -c 4 | hexdump -C
+# Expected: f0 f1 2e ef
+
+# Verify boot files are present
+sudo mount /dev/loop0p1 /mnt
+sudo ls -la /mnt/boot/
+# Should show: Image, initrd, boot.scr, dtb/
+sudo umount /mnt
+
+# Cleanup
+sudo losetup -d /dev/loop0
+```
+
+## First Boot
 
 1. Insert the SD card into the Odroid HC4
-2. Connect an Ethernet cable (for headless SSH access)
+2. Connect an Ethernet cable (headless boot, no monitor needed)
 3. Power on the device
 4. Wait 1–2 minutes for first-boot initialization
 
 ### Default Credentials
 
-The image uses a **NixOS flake-based configuration**. Credentials depend on your `configuration.nix`:
+- **SSH login:** `root` / `nixos`
+- **SSH key access:** Copy your key to `/root/.ssh/authorized_keys` after first login
+- **Network:** Obtains an IP via DHCP via `networking.useDHCP = true`
 
-- **Default root**: Use the password/policy defined in your NixOS configuration
-- **SSH key access**: If configured, add your public key to `~/.ssh/authorized_keys`
-- **Network**: The device obtains an IP via DHCP — check your router's client list
-
-### SSH Access
+### Find the Device on Your Network
 
 ```bash
-# Find the device on your network (replace with your network range)
-nmap -sn 192.168.1.0/24 | grep odroid
+# Check your router's DHCP client list, or:
+nmap -sn 192.168.1.0/24 | grep -i odroid
+# (adjust subnet to match your network)
+```
 
-# Or check DHCP leases on your router
-# Then SSH in:
+### SSH In
+
+```bash
 ssh root@<device-ip>
 ```
 
-### Updating the Image
+## Updating
 
-When you modify `configuration.nix` or `flake.nix`:
+When you modify `configuration.nix` (e.g., add packages, change fan settings):
 
 ```bash
-# Rebuild the SD image
+cd build/odroidhc4-repro
+
+# Rebuild
 nix build .#sdImage
 
-# Flash the new image (warning: erases the card)
-cd result/sd-image
-IMG=$(ls nixos-image-sd-card-*.img.zst)
-zstd -dc "$IMG" | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
-```
-
-### Expanding the Root Filesystem
-
-If your SD card is larger than the image partition, expand the root filesystem:
-
-```bash
-# Boot from the SD card, then run:
-nixos-rebuild switch --boot-device /dev/mmcblk0
-```
-
-Or manually:
-
-```bash
-sudo sgdisk -e /dev/mmcblk0   # Resize partition to fill disk
-sudo e2fsck -f /dev/mmcblk0p2  # Check filesystem
-sudo resize2fs /dev/mmcblk0p2  # Expand filesystem
-```
-
-## Architecture
-
-The Odroid HC4 uses the **Amlogic G12A (S905X3)** SoC, which requires a specialized
-boot flow:
-
-1. **BL2** (bootloader stage 2) → signed with `aml_encrypt_g12a`
-2. **BL30** (TrustZone firmware) → encrypted
-3. **BL31** (Armv8 Trusted Firmware) → encrypted
-4. **BL33** (U-Boot itself) → encrypted
-5. All four assembled into a **FIP (Firmware Image Package)** by `aml_encrypt_g12a`
-
-Hardkernel's `u-boot-odroidc4-189.tar.gz` contains the **already-assembled FIP** as
-`u-boot.bin` — 872,304 bytes of properly signed/encrypted binary ready to flash to
-offset 1 (sector 2) of the SD card.
-
-No assembly needed. No encryption needed. Just copy and boot.
-
----
-
-## Hardkernel Firmware Details
-
-- **URL**: `https://dn.odroid.com/RK809/ODROID-C4/U-boot/u-boot-odroidc4-189.tar.gz`
-- **Tarball contents**:
-  - `sd_fuse/u-boot.bin` — the prebuilt FIP image (872,304 bytes)
-  - `sd_fuse/sd_fusing.sh` — Hardkernel's SD flashing script (not used by NixOS)
-- **Release date**: 2023-01-10
-- **Version**: 189 (rev 1.89)
-- **License**: GPL-2.0+ (as declared by Hardkernel)
-
-The SD card flashing procedure:
-
-```bash
+# Flash (WARNING: erases the SD card!)
+# Find the correct device first!
 lsblk
-sudo dd if=u-boot.bin of=/dev/<SDCARD> conv=fsync,notrunc bs=512 seek=1
+sudo dd if=result/odroid-hc4-nixos.img bs=1M status=progress of=/dev/sdX conv=fsync
 ```
 
-NixOS SD images handle this automatically via the `sdImage` module.
+Or update on the device itself:
 
----
+```bash
+# On the Odroid HC4, you can use nixos-rebuild for non-image changes:
+nixos-rebuild switch --flake /etc/nixos#odroid-hc4
+```
 
-## Key Files
+## Customizing
 
-| File                    | Purpose                                                 |
-| ----------------------- | ------------------------------------------------------- |
-| `flake.nix`             | Flake definition with nixosSystem, packages, devShells  |
-| `configuration.nix`     | NixOS SD image config (fan, SSH, extlinux, boot script) |
-| `overlay/odroid-c4.nix` | **Core file** — U-Boot derivation (51 lines)            |
+### Change the Root Password
 
----
+```nix
+# In configuration.nix:
+users.users.root.initialPassword = "your-password";
+# Or better, use SSH keys:
+# users.users.root.openssh.authorizedKeys.keyFiles = [ ./keys/root ];
+```
+
+### Add Packages
+
+```nix
+# In configuration.nix, add to environment.systemPackages:
+environment.systemPackages = with pkgs; [
+  htop
+  nvtop
+  tmux
+];
+```
+
+### Change Timezone
+
+```nix
+# In configuration.nix:
+time.timeZone = "America/New_York";  # replace with your timezone
+```
+
+### Adjust Fan Control
+
+Fan control is enabled by default with conservative thresholds (50–60 °C). To disable:
+
+```nix
+hardware.fancontrol.enable = false;
+```
+
+To adjust, modify `hardware.fancontrol.config` — the key parameters:
+
+- `MINTEMP` — Start ramping up fan at this temperature
+- `MAXTEMP` — Full fan speed at this temperature
+- `MINSTOP` — Fan turns off below this temperature
+- `MAXPWM` — Maximum fan speed (0–255)
+
+### Change Boot Kernel Parameters
+
+```nix
+# In configuration.nix:
+boot.kernelParams = [
+  "console=ttyS0,115200n8"
+  "console=tty0"
+  "root=LABEL=NIXOS_SD"
+  "rootfstype=ext4"
+  "rootwait"
+  "loglevel=7"   # add this for verbose kernel output
+];
+```
+
+### Increase System Size
+
+The image expands to fill the SD card on first boot (`expandOnBoot = true`). If you need a
+larger initial rootfs, add more packages to `environment.systemPackages` or configure
+additional file systems.
 
 ## Troubleshooting
 
-### Build fails with hash mismatch
+### Build Fails with Hash Mismatch
 
-The tarball URL or hash may have changed. Verify:
-
-```bash
-curl -sI "https://dn.odroid.com/RK809/ODROID-C4/U-boot/u-boot-odroidc4-189.tar.gz"
-curl -sL "https://dn.odroid.com/RK809/ODROID-C4/U-boot/u-boot-odroidc4-189.tar.gz" | sha256sum
-```
-
-Update `sha256` in `overlay/odroid-c4.nix` if the hash differs.
-
-### Can't fetch from dn.odroid.com
-
-The Hardkernel CDN may be slow or blocked. Alternatives:
-
-- Download the tarball manually and use `nix build --argstr src /path/to/file`
-- Mirror to a reliable CDN (GitHub Releases, etc.)
-- Ask Hardkernel for a mirror
-
-### U-Boot won't boot after flashing
-
-Verify the binary:
+The FIP binary hash needs to match the file in `blob/`. If you replace it:
 
 ```bash
-sha256sum result/u-boot.bin
-# Expected: c5535a03f5399fdd574c4e9c2c94fa554d5adf9570dac88a4999800431d6ee58
-# Size: 872304 bytes
+sha256sum blob/armbian-fip-odroid-hc4.bin
+# Update the hash in overlay/odroid-c4.nix
 ```
 
-If the hash doesn't match, the build is using corrupted data.
+### Boot Fails — U-Boot Can't Find Boot Files
+
+Check the boot files are present in the image:
+
+```bash
+zstd -d result/odroid-hc4-nixos.img.zst -o /tmp/test.img
+sudo losetup -fP /tmp/test.img
+sudo mount /dev/loop0p1 /mnt
+ls -la /mnt/boot/
+sudo umount /mnt
+sudo losetup -d /dev/loop0
+```
+
+If files are missing, the issue is in `populateRootCommands` — it must use `./files/boot/`,
+not `./boot/`.
+
+### Device Won't Boot
+
+1. **Check the SD card** — try a different card, or re-flash
+2. **Check serial console** — connect to `ttyS0` at 115200 baud to see U-Boot output
+3. **Check the FIP** — verify magic bytes: `hexdump -C -n 4 -s 512 /tmp/test.img`
+4. **Check the partition layout** — partition should start at sector 8192, not 2048
+
+### SSH Connection Refused
+
+- Verify the device has a valid IP (check router DHCP table)
+- Wait 2–3 minutes after power-on (first boot can take time)
+- Check that the Ethernet link is up (green LED on the HC4's Ethernet port)
+
+### "No Space Left on Device" During Flash
+
+The uncompressed image is ~2.7 GB. Ensure your temp directory has at least 3 GB free,
+and that you're writing to the correct device (double-check with `lsblk`).
+
+## Reference: Armbian Comparison
+
+This build was reverse-engineered from the working Armbian image (`20260523-Armbian-working.img.zst`)
+by comparing binary layout, partition sectors, and boot script content. Key matches:
+
+| Aspect          | NixOS Build                | Armbian          |
+| --------------- | -------------------------- | ---------------- |
+| FIP magic       | `f0 f1 2e ef`              | `f0 f1 2e ef`    |
+| FIP location    | Sector 1                   | Sector 1         |
+| Partition start | Sector 8192                | Sector 8192      |
+| Root fs type    | ext4                       | ext4             |
+| DTB filename    | `meson-sm1-odroid-hc4.dtb` | same             |
+| Boot console    | `ttyS0,115200n8`           | `ttyS0,115200n8` |
+| Boot script     | `booti` command            | `booti` command  |
+
+## Development
+
+### Dev Shell
+
+```bash
+nix develop   # opens shell with nixfmt, nil, alejandra, mdbook
+```
+
+### Format Configuration
+
+```bash
+nix fmt       # formats all .nix files with nixfmt
+alejandra .   # alternative formatter
+```
+
+### Check NixOS Config
+
+```bash
+nix build .#checks.x86_64-linux.nixosConfig 2>&1
+```
+
+## License
+
+- NixOS configuration: MPL-2.0 (matching nixpkgs)
+- U-Boot FIP: Unfree redistributable firmware (extracted from Armbian, distributed under
+  Hardkernel's terms)
+- Nixpkgs: MPL-2.0
