@@ -30,7 +30,7 @@ let
             echo NixOS Odroid HC4 boot (boot.scr)
             echo ============================================
             echo --------------------------------------------
-            setenv bootargs "console=ttyS0,115200n8 console=tty0 root=LABEL=NIXOS_SD rw rootwait rootfstype=ext4"
+            setenv bootargs "console=ttyAML0,115200 console=tty0 root=LABEL=NIXOS_SD rw rootwait rootfstype=ext4 init=${config.system.build.toplevel}/init"
             echo Loading kernel...
             load mmc 0:1 ${kernelAddr} /Image
             echo Loading device tree...
@@ -59,21 +59,15 @@ in
   boot.loader.generic-extlinux-compatible.enable = false;
 
   # ===== Kernel parameters =====
-  # CRITICAL: ttyS0 FIRST so kernel doesn't hang waiting for HDMI
-  # Blacklist simpledrm — known to cause hangs on Amlogic meson SoCs (Armbian does this too)
+  # ttyAML0 = Amlogic meson_uart driver (mainline kernel); tty0 for HDMI once DRM is up
   boot.kernelParams = [
-    "console=ttyS0,115200n8"
+    "console=ttyAML0,115200"
     "root=LABEL=NIXOS_SD"
     "rootfstype=ext4"
     "rootwait"
     "loglevel=7"
     "console=tty0"
   ];
-
-  # Blacklist simpledrm — causes hangs on Amlogic meson SoCs
-  boot.extraModprobeConfig = ''
-    blacklist simpledrm
-  '';
 
   # ===== Hardware =====
   hardware.deviceTree.filter = dtbFile;
@@ -88,6 +82,16 @@ in
     "stmmac"
     "dwmac_meson8b"
     "ext4"
+  ];
+
+  # Amlogic meson DRM + HDMI — must be explicit; meson-canvas is a hard dep of
+  # meson-drm and was missing from prior initrd attempts, causing silent failure.
+  # modprobe resolves dw-hdmi, cec, drm_dma_helper, drm_display_helper automatically.
+  boot.kernelModules = [
+    "mdio-mux-meson-g12a" # MDIO mux for RTL8211F PHY — sits behind amlogic,g12a-mdio-mux
+    "meson-canvas"
+    "meson-drm"
+    "meson_dw_hdmi"
   ];
 
   hardware.fancontrol.enable = lib.mkDefault true;
@@ -253,27 +257,51 @@ in
   };
 
   # ===== Networking and SSH =====
-  # Enable systemd-networkd for DHCP on any ethernet interface
-  # DHCP tries first — if it succeeds, great. Static address always present as fallback.
+  # Single network file — systemd-networkd applies only the FIRST matching .network
+  # file per interface, so DHCP and static must live together.
   networking.useNetworkd = true;
   systemd.network.enable = true;
-  systemd.network.networks.dhcp = {
-    matchConfig.Name = "e*"; # matches end0, eth0, etc. (like Armbian's name: "e*")
-    networkConfig.DHCP = "yes";
+  systemd.network.networks."10-eth" = {
+    matchConfig.Type = "ether"; # matches any Ethernet regardless of interface name
+    networkConfig = {
+      DHCP = "yes";
+      Gateway = "192.168.12.1";
+      DNS = "192.168.12.1";
+    };
+    # Static address always assigned regardless of DHCP outcome.
+    addresses = [ { Address = "192.168.12.120/24"; } ];
     linkConfig.RequiredForOnline = "yes";
-  };
-  # Static address always present — guaranteed way to reach the device
-  # Use 192.168.12.100 (your network: 192.168.12.0/24, gateway: 192.168.12.1)
-  systemd.network.networks.static = {
-    matchConfig.Name = "e*"; # matches end0, eth0, etc.
-    networkConfig.Address = [ "192.168.12.100/24" ];
-    networkConfig.Gateway = "192.168.12.1";
-    networkConfig.DNS = [ "192.168.12.1" ];
   };
 
   users.users.root.initialPassword = "nixos";
   services.openssh.enable = true;
   services.openssh.settings.PermitRootLogin = "yes";
+
+  # ===== Network debug log — written to SD card, readable by mounting on host =====
+  systemd.services.net-debug = {
+    enable = true;
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-networkd.service" "network.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "net-debug" ''
+        exec > /net-debug.txt 2>&1
+        echo "=== ip link ==="
+        ${pkgs.iproute2}/bin/ip link show
+        echo "=== ip addr ==="
+        ${pkgs.iproute2}/bin/ip addr show
+        echo "=== ip route ==="
+        ${pkgs.iproute2}/bin/ip route show
+        echo "=== networkd status ==="
+        ${pkgs.systemd}/bin/networkctl status || true
+        echo "=== dmesg eth/phy/stmmac ==="
+        ${pkgs.util-linux}/bin/dmesg | grep -iE 'eth|phy|stmmac|dwmac|meson|rtl|link' || true
+        echo "=== lsmod ==="
+        ${pkgs.kmod}/bin/lsmod
+      '';
+    };
+  };
 
   # ===== Print IP config after network comes up =====
   systemd.services.print-ip = {
@@ -310,12 +338,12 @@ in
     enable = true;
   };
 
-  # Serial console at 115200 baud on ttyS0
-  systemd.services."getty@ttyS0" = {
+  # Serial console at 115200 baud on ttyAML0 (Amlogic meson_uart driver)
+  systemd.services."getty@ttyAML0" = {
     enable = true;
     serviceConfig.ExecStart = lib.mkForce [
       "" # clear upstream default
-      "${pkgs.util-linux}/bin/agetty --login-program ${pkgs.shadow}/bin/login 115200 ttyS0 vt102"
+      "${pkgs.util-linux}/bin/agetty --login-program ${pkgs.shadow}/bin/login 115200 ttyAML0 vt102"
     ];
   };
 
@@ -323,9 +351,9 @@ in
   environment.etc."issue".text = ''
     ========================================
     Odroid HC4  |  NixOS
-    Serial:   ttyS0  115200 baud  8N1
+    Serial:   ttyAML0  115200 baud  8N1
     Display:  tty1            (HDMI)
-    Network:  192.168.12.100 + DHCP
+    Network:  192.168.12.120 + DHCP
     ========================================
   '';
 
