@@ -52,25 +52,43 @@ let
   uBootFip = pkgs.buildPackages.u-boot-odroid-c4;
 in
 {
-  system.stateVersion = "25.11";
+  system.stateVersion = "26.05";
 
   # ===== Boot loader =====
   boot.loader.grub.enable = false;
   boot.loader.generic-extlinux-compatible.enable = false;
 
   # ===== Kernel parameters =====
+  # CRITICAL: ttyS0 FIRST so kernel doesn't hang waiting for HDMI
+  # Blacklist simpledrm — known to cause hangs on Amlogic meson SoCs (Armbian does this too)
   boot.kernelParams = [
-    "console=tty0"
+    "console=ttyS0,115200n8"
     "root=LABEL=NIXOS_SD"
     "rootfstype=ext4"
     "rootwait"
+    "loglevel=7"
+    "console=tty0"
   ];
+
+  # Blacklist simpledrm — causes hangs on Amlogic meson SoCs
+  boot.extraModprobeConfig = ''
+    blacklist simpledrm
+  '';
 
   # ===== Hardware =====
   hardware.deviceTree.filter = dtbFile;
 
-  # Ethernet: stmmac (Synopsys DesignWare MAC) needed for meson-g12a-dwmac
-  boot.initrd.kernelModules = [ "stmmac" ];
+  # Ethernet: stmmac + dwmac_meson8b (Amlogic glue layer) needed for HC4 ethernet
+  # dwmac_meson8b has no dependencies — it's the Amlogic-specific driver
+  # that probes the device tree node "amlogic,meson-g12a-dwmac".
+  # stmmac is the generic Synopsys DesignWare MAC framework.
+  # Both are needed — stmmac alone is NOT enough.
+  # ext4 must be included so the initrd can mount the root filesystem.
+  boot.initrd.kernelModules = [
+    "stmmac"
+    "dwmac_meson8b"
+    "ext4"
+  ];
 
   hardware.fancontrol.enable = lib.mkDefault true;
   hardware.fancontrol.config = lib.mkDefault ''
@@ -235,13 +253,22 @@ in
   };
 
   # ===== Networking and SSH =====
-  # Enable systemd-networkd for DHCP on eth0 (modern approach)
+  # Enable systemd-networkd for DHCP on any ethernet interface
+  # DHCP tries first — if it succeeds, great. Static address always present as fallback.
   networking.useNetworkd = true;
   systemd.network.enable = true;
-  systemd.network.networks.eth0 = {
-    matchConfig.Name = "eth0";
+  systemd.network.networks.dhcp = {
+    matchConfig.Name = "e*"; # matches end0, eth0, etc. (like Armbian's name: "e*")
     networkConfig.DHCP = "yes";
     linkConfig.RequiredForOnline = "yes";
+  };
+  # Static address always present — guaranteed way to reach the device
+  # Use 192.168.12.100 (your network: 192.168.12.0/24, gateway: 192.168.12.1)
+  systemd.network.networks.static = {
+    matchConfig.Name = "e*"; # matches end0, eth0, etc.
+    networkConfig.Address = [ "192.168.12.100/24" ];
+    networkConfig.Gateway = "192.168.12.1";
+    networkConfig.DNS = [ "192.168.12.1" ];
   };
 
   users.users.root.initialPassword = "nixos";
@@ -267,9 +294,11 @@ in
         echo
         ${pkgs.iproute2}/bin/ip route show
         echo
-        echo "=== DHCP IP (eth0) ==="
-        ${pkgs.iproute2}/bin/ip -4 addr show dev eth0 2>/dev/null \
-          | ${pkgs.gnugrep}/bin/grep -oP 'inet \K[\d.]+' || echo "(no IPv4 assigned yet)"
+        echo "=== All IP Addresses ==="
+        for iface in $(${pkgs.iproute2}/bin/ip link show type ether | ${pkgs.gnugrep}/bin/grep -oP '^\d+: \K\w+'); do
+          echo "$iface:"
+          ${pkgs.iproute2}/bin/ip -4 addr show dev $iface
+        done
         echo "==========================="
       ''}";
     };
@@ -296,7 +325,7 @@ in
     Odroid HC4  |  NixOS
     Serial:   ttyS0  115200 baud  8N1
     Display:  tty1            (HDMI)
-    Network:  eth0 (DHCP)
+    Network:  192.168.12.100 + DHCP
     ========================================
   '';
 
