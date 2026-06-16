@@ -388,6 +388,15 @@ in
     ========================================
   '';
 
+  # ===== Packages =====
+  # Note: unison (OCaml) cannot be cross-compiled x86_64→aarch64; install natively on device:
+  #   nix-env -iA nixpkgs.unison   (run on the HC4 itself)
+  environment.systemPackages = with pkgs; [
+    mdadm
+    cryptsetup
+    e2fsprogs
+  ];
+
   # ===== Timezone =====
   time.timeZone = "UTC";
 }
