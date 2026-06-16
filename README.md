@@ -47,6 +47,19 @@ the system comes up. On a 32 GB card this adds roughly 2–3 minutes on top of t
 
 The static IP `192.168.12.120/24` is always assigned; DHCP also runs alongside it.
 
+## Post-flash installs
+
+Some tools cannot be cross-compiled (OCaml-based packages) so they are not baked into
+the image. Install them once on the device after first boot — they survive reboots but
+must be reinstalled after a reflash:
+
+```bash
+ssh root@192.168.12.120
+
+# Unison file synchroniser (OCaml — fetches pre-built aarch64 binary from cache.nixos.org)
+nix --extra-experimental-features "nix-command flakes" profile install nixpkgs#unison
+```
+
 ## Image Layout
 
 ```
