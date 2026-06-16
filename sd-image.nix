@@ -76,6 +76,7 @@ in
 
       cp ${config.boot.kernelPackages.kernel}/Image              ./files/Image
       cp ${config.hardware.deviceTree.package}/amlogic/${dtbFile} ./files/dtb/${dtbFile}
+      chmod +w ./files/dtb/${dtbFile}
       # Remove operating-points-v2 from the GPU node so Panfrost does not try to
       # find a "mali" voltage regulator that does not exist on the HC4 (the GPU
       # shares VDDEE and has no dedicated regulator).  fdtput -d deletes the
