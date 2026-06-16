@@ -395,6 +395,7 @@ in
     mdadm
     cryptsetup
     e2fsprogs
+    mc
   ];
 
   # ===== Timezone =====
