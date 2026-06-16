@@ -35,7 +35,7 @@ let
             echo --------------------------------------------
             # bootargs is the single source of truth: all kernel params come from
             # boot.kernelParams in this file. boot.scr has no hardcoded params of its own.
-            setenv bootargs "${lib.concatStringsSep " " config.boot.kernelParams} init=${config.system.build.toplevel}/init"
+            setenv bootargs "${lib.concatStringsSep " " config.boot.kernelParams} init=/nix/var/nix/profiles/system/init"
             echo Loading kernel...
             load mmc 0:1 ${kernelAddr} /Image
             echo Loading device tree...
@@ -89,6 +89,11 @@ in
       mkdir -p ./files/etc/nixos
       cp ${./configuration.nix} ./files/etc/nixos/configuration.nix
       cp ${./hardware.nix}      ./files/etc/nixos/hardware.nix
+
+      # Create the system profile symlink so init=/nix/var/nix/profiles/system/init resolves on boot.
+      # nixos-rebuild switch updates this symlink, enabling generation rollback via reboot.
+      mkdir -p ./files/nix/var/nix/profiles
+      ln -s ${config.system.build.toplevel} ./files/nix/var/nix/profiles/system
 
       echo "Root boot files:"
       ls -la ./files/

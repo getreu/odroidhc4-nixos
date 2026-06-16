@@ -14,6 +14,10 @@
     "nix-command"
     "flakes"
   ];
+  nix.nixPath = [
+    "nixpkgs=${pkgs.path}"
+    "nixos-config=/etc/nixos/configuration.nix"
+  ];
 
   # ===== Networking and SSH =====
   # Single network file — systemd-networkd applies only the FIRST matching .network
