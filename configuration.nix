@@ -30,7 +30,9 @@ let
             echo NixOS Odroid HC4 boot (boot.scr)
             echo ============================================
             echo --------------------------------------------
-            setenv bootargs "console=ttyAML0,115200 console=tty0 root=LABEL=NIXOS_SD rw rootwait rootfstype=ext4 init=${config.system.build.toplevel}/init"
+            # bootargs is the single source of truth: all kernel params come from
+            # boot.kernelParams in this file. boot.scr has no hardcoded params of its own.
+            setenv bootargs "${lib.concatStringsSep " " config.boot.kernelParams} init=${config.system.build.toplevel}/init"
             echo Loading kernel...
             load mmc 0:1 ${kernelAddr} /Image
             echo Loading device tree...
@@ -67,10 +69,17 @@ in
     "rootwait"
     "loglevel=7"
     "console=tty0"
+    # ASMedia ASM1061 SATA via PCIe loses link ~40s after boot due to ASPM L1
+    # putting the Amlogic meson-pcie controller to sleep non-recoverably.
+    "pcie_aspm=off"
+    # Prevent keyboards from autosuspending on dwc3-meson-g12a (they don't wake).
+    "usbcore.autosuspend=-1"
   ];
 
   # ===== Hardware =====
   hardware.deviceTree.filter = dtbFile;
+
+
 
   # Ethernet: stmmac + dwmac_meson8b (Amlogic glue layer) needed for HC4 ethernet
   # dwmac_meson8b has no dependencies — it's the Amlogic-specific driver
@@ -134,7 +143,7 @@ in
       mkdir -p ./files/dtb
 
       cp ${config.boot.kernelPackages.kernel}/Image              ./files/Image
-      cp ${config.boot.kernelPackages.kernel}/dtbs/amlogic/${dtbFile} ./files/dtb/${dtbFile}
+      cp ${config.hardware.deviceTree.package}/amlogic/${dtbFile} ./files/dtb/${dtbFile}
       cp ${config.system.build.initialRamdisk}/initrd           ./files/initrd
       cp ${bootScript}                                           ./files/boot.scr
 
@@ -277,6 +286,7 @@ in
   services.openssh.enable = true;
   services.openssh.settings.PermitRootLogin = "yes";
 
+
   # ===== Network debug log — written to SD card, readable by mounting on host =====
   systemd.services.net-debug = {
     enable = true;
@@ -329,6 +339,27 @@ in
         done
         echo "==========================="
       ''}";
+    };
+  };
+
+  # ===== USB keyboard workaround =====
+  # The cheapino keyboard (QMK) briefly disconnects during its own init,
+  # causing a connect-debounce failure on usb1-port2 at ~4.5s boot.
+  # Rebinding the dwc3 controller after 8s (keyboard is stable by then)
+  # re-enumerates all USB devices cleanly.
+  systemd.services.usb-rebind = {
+    description = "Rebind dwc3 USB controller to recover keyboard after debounce failure";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-udevd.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "usb-rebind" ''
+        sleep 8
+        echo ffe09000.usb > /sys/bus/platform/drivers/dwc3-meson-g12a/unbind
+        sleep 0.5
+        echo ffe09000.usb > /sys/bus/platform/drivers/dwc3-meson-g12a/bind
+      '';
     };
   };
 
