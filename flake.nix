@@ -19,28 +19,24 @@
 
       forSystem = f: nixpkgs.lib.genAttrs systems (system: f system);
 
-      # Common NixOS system builder
+      # NixOS configuration for running on the device.
+      # No sdImageModule — configuration.nix + hardware.nix are plain NixOS modules.
       mkNixosSystem =
-        system: args:
+        system:
         nixpkgs.lib.nixosSystem {
           inherit system;
-          specialArgs = {
-            inherit nixpkgs odroidOverlay;
-            sdImageModule = import (nixpkgs + "/nixos/modules/installer/sd-card/sd-image.nix");
-          };
           modules = [
             ./configuration.nix
             {
               nixpkgs.overlays = [ odroidOverlay ];
               nixpkgs.config.allowUnfree = true;
             }
-          ]
-          ++ (args.modules or [ ]);
+          ];
         };
 
       # Build SD image for the Odroid HC4.
-      # Uses finalSdImage derivation which assembles the single-partition
-      # image (FIP at sector 1 + ext4 root) from the sd-image rootfs.
+      # Adds sd-image.nix (boot script, sdImage options, finalSdImage derivation).
+      # sdImageModule is passed as specialArgs so sd-image.nix can import it.
       #
       # system = buildSystem: the HOST system (x86_64 on your machine)
       # crossSystem = aarch64: the TARGET architecture (what gets built)
@@ -65,6 +61,7 @@
           };
           modules = [
             ./configuration.nix
+            ./sd-image.nix
             {
               nixpkgs.overlays = [ odroidOverlay ];
               nixpkgs.config.allowUnfree = true;
@@ -78,8 +75,9 @@
       # ============================
       # NixOS System Configurations
       # ============================
+      # Used by: nixos-rebuild switch --flake /etc/nixos#odroid-hc4
 
-      nixosSystem.odroid-hc4 = mkNixosSystem "aarch64-linux" { };
+      nixosConfigurations.odroid-hc4 = mkNixosSystem "aarch64-linux";
 
       # ============================
       # Package Derivations
@@ -147,7 +145,9 @@
               echo "  nix flake show"
               echo ""
               echo "Key files:"
-              echo "  configuration.nix    - NixOS config"
+              echo "  configuration.nix    - NixOS config  → /etc/nixos/configuration.nix"
+              echo "  hardware.nix         - Hardware config → /etc/nixos/hardware.nix"
+              echo "  sd-image.nix         - SD image build (not on device)"
               echo "  overlay/odroid-c4.nix - Armbian FIP overlay"
             '';
           };
@@ -177,38 +177,31 @@
       checks = forSystem (
         system:
         let
-          # NixOS system without cross-compilation (native)
-          cfg = (
-            nixpkgs.lib.nixosSystem {
-              inherit system;
-              specialArgs = {
-                inherit nixpkgs odroidOverlay;
-                sdImageModule = import (nixpkgs + "/nixos/modules/installer/sd-card/sd-image.nix");
-              };
-              modules = [
-                ./configuration.nix
-                {
-                  nixpkgs.overlays = [ odroidOverlay ];
-                  nixpkgs.config.allowUnfree = true;
-                }
-              ];
-            }
-          );
-
           pkgs = import nixpkgs {
             inherit system;
             config.allowUnfree = true;
             overlays = [ odroidOverlay ];
           };
 
+          # Device config check (no cross, no sdImageModule)
+          cfg = nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [
+              ./configuration.nix
+              {
+                nixpkgs.overlays = [ odroidOverlay ];
+                nixpkgs.config.allowUnfree = true;
+              }
+            ];
+          };
         in
-        ({
-          # Validate the native configuration evaluates correctly
+        {
+          # Validate the NixOS configuration evaluates correctly
           nixosConfig = cfg.config.system.build.toplevel;
 
           # Ensure U-Boot derivation exists and is not broken
           ubootDerivation = pkgs.u-boot-odroid-c4;
-        })
+        }
       );
     };
 }
