@@ -31,7 +31,7 @@ lsblk
 
 # Decompress and write (replace /dev/sdX)
 zstd -d result/odroid-hc4-nixos.img.zst -o /tmp/hc4.img
-sudo dd if=/tmp/odroid-hc4-nixos.img of=/dev/sdX bs=4M conv=fsync status=progress oflag=sync
+sudo dd if=/tmp/hc4.img of=/dev/sdX bs=4M conv=fsync status=progress oflag=sync
 ```
 
 ## First Boot
@@ -47,7 +47,25 @@ the system comes up. On a 32 GB card this adds roughly 2–3 minutes on top of t
 
 The static IP `192.168.12.120/24` is always assigned; DHCP also runs alongside it.
 
-## Post-flash installs
+## Managing the Device
+
+After first boot `/etc/nixos/` is ready on the device — edit there and apply changes
+without reflashing:
+
+```bash
+ssh root@192.168.12.120
+
+# Edit the configuration
+vi /etc/nixos/configuration.nix
+
+# Apply changes
+nixos-rebuild switch
+```
+
+`hardware.nix` contains kernel parameters, modules, fans, and filesystem definitions.
+Edit it only for hardware-level changes; day-to-day customisation goes in `configuration.nix`.
+
+## Post-Flash Installs
 
 Some tools cannot be cross-compiled (OCaml-based packages) so they are not baked into
 the image. Install them once on the device after first boot — they survive reboots but
@@ -81,19 +99,25 @@ No FAT32 partition. Boot files live at the ext4 root (not `/boot/`):
 
 ```
 build/odroidhc4/
-├── flake.nix             # Outputs: sdImage, u-boot, nixosConfig check
-├── configuration.nix     # NixOS config: kernel, boot, networking, services
+├── flake.nix               # Outputs: sdImage, u-boot, nixosConfigurations, checks
+├── configuration.nix       # NixOS config → /etc/nixos/configuration.nix on device
+├── hardware.nix            # Hardware config → /etc/nixos/hardware.nix on device
+├── sd-image.nix            # SD image build only (boot script, FIP assembly) — not on device
 ├── overlay/
-│   └── odroid-c4.nix    # u-boot-odroid-c4 derivation (prebuilt FIP)
+│   └── odroid-c4.nix      # u-boot-odroid-c4 derivation (prebuilt FIP)
 └── blob/
     └── armbian-fip-odroid-hc4.bin   # Prebuilt U-Boot FIP extracted from Armbian
 ```
 
+`configuration.nix` and `hardware.nix` are baked into the image at `/etc/nixos/`.
+`sd-image.nix` is build-host only and is not present on the device.
+
 ## Customising
 
-Edit `configuration.nix`, then rebuild and reflash.
+Edit `/etc/nixos/configuration.nix` on the device, then `nixos-rebuild switch`.
+Or edit locally, rebuild the image, and reflash.
 
-Common changes:
+Common changes in `configuration.nix`:
 
 ```nix
 # Root password
@@ -105,18 +129,21 @@ users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA..." ];
 # Timezone
 time.timeZone = "Europe/Berlin";
 
+# Extra packages
+environment.systemPackages = with pkgs; [ mdadm cryptsetup e2fsprogs mc htop tmux ];
+```
+
+Hardware-specific overrides in `hardware.nix`:
+
+```nix
 # Fan thresholds (°C)
 hardware.fancontrol.config = ''
   MINTEMP=hwmon2/pwm1=45
   MAXTEMP=hwmon2/pwm1=65
 '';
-
-# Extra packages
-environment.systemPackages = with pkgs; [ htop tmux ];
 ```
 
-
-### USB keyboard detail
+## USB Keyboard Detail
 
 QMK split keyboards (e.g. cheapino, VID `FEE3:0000`) are unstable for ~2.8s during cold
 boot. Linux's connect-debounce fails and the USB port stays stuck. The `usb-rebind` service
@@ -139,9 +166,10 @@ dd if=/tmp/hc4.img bs=512 count=1 2>/dev/null | tail -c 2 | hexdump -C
 # FIP magic (expect: f0 f1 2e ef)
 dd if=/tmp/hc4.img bs=512 skip=1 count=1 2>/dev/null | head -c 4 | hexdump -C
 
-# Boot files at partition root
+# Boot files and /etc/nixos at partition root
 sudo losetup -fP /tmp/hc4.img
 sudo mount /dev/loop0p1 /mnt
 ls -lh /mnt/Image /mnt/initrd /mnt/boot.scr /mnt/dtb/
+ls -lh /mnt/etc/nixos/
 sudo umount /mnt && sudo losetup -d /dev/loop0
 ```
