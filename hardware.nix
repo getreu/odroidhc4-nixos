@@ -71,4 +71,19 @@
     device = "/dev/disk/by-label/NIXOS_SD";
     fsType = "ext4";
   };
+
+  # ===== Keep boot files in sync with the active generation =====
+  # U-Boot loads /Image, /initrd, /dtb/... from fixed paths on the ext4 root.
+  # nixos-rebuild switch updates the profile symlink but not these files.
+  # Placing this in hardware.nix ensures it runs for any config that imports it,
+  # including the NAS config, without requiring manual edits after reflash.
+  environment.systemPackages = [ pkgs.dtc ];
+  system.activationScripts.update-boot-files = {
+    text = ''
+      cp -f ${config.boot.kernelPackages.kernel}/Image /Image
+      cp -f ${config.system.build.initialRamdisk}/initrd /initrd
+      cp -f ${config.hardware.deviceTree.package}/amlogic/meson-sm1-odroid-hc4.dtb /dtb/meson-sm1-odroid-hc4.dtb
+      ${pkgs.dtc}/bin/fdtput -t s /dtb/meson-sm1-odroid-hc4.dtb /soc/gpu@ffe40000 status disabled
+    '';
+  };
 }
