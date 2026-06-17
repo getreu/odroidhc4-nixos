@@ -65,6 +65,12 @@ nixos-rebuild switch
 `hardware.nix` contains kernel parameters, modules, fans, and filesystem definitions.
 Edit it only for hardware-level changes; day-to-day customisation goes in `configuration.nix`.
 
+`nixos-rebuild --rollback` works: the SD image creates a system profile at
+`/nix/var/nix/profiles/system`, and boot loads via `init=/nix/var/nix/profiles/system/init`.
+An `update-boot-files` activation script (in `hardware.nix`) copies `/Image`, `/initrd`, and
+`/dtb/meson-sm1-odroid-hc4.dtb` to the ext4 root on every `nixos-rebuild switch` so U-Boot
+always finds the correct kernel/initrd for the active generation.
+
 ## Post-Flash Installs
 
 Some tools cannot be cross-compiled (OCaml-based packages) so they are not baked into
@@ -92,8 +98,15 @@ No FAT32 partition. Boot files live at the ext4 root (not `/boot/`):
 |-------------------------------------|-------------------|
 | `/Image`                            | aarch64 kernel    |
 | `/initrd`                           | NixOS initramfs   |
-| `/dtb/meson-sm1-odroid-hc4.dtb`     | Device tree       |
+| `/dtb/meson-sm1-odroid-hc4.dtb`     | Device tree (GPU node disabled — see below) |
 | `/boot.scr`                         | U-Boot boot script|
+| `/nix/var/nix/profiles/system`      | Symlink → active NixOS generation (enables rollback) |
+
+**DTB modification:** The Odroid HC4 DTB is patched at build time (and on every
+`nixos-rebuild switch`) to set `status = "disabled"` on the GPU node
+(`/soc/gpu@ffe40000`). Without this, the kernel's Panfrost DRM driver tries to
+find a `mali` voltage regulator that does not exist on the HC4 — the GPU shares
+the VDDEE rail and has no dedicated regulator in the device tree.
 
 ## Project Structure
 
