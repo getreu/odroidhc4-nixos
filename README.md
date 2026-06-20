@@ -65,11 +65,47 @@ nixos-rebuild switch
 `hardware.nix` contains kernel parameters, modules, fans, and filesystem definitions.
 Edit it only for hardware-level changes; day-to-day customisation goes in `configuration.nix`.
 
-`nixos-rebuild --rollback` works: the SD image creates a system profile at
-`/nix/var/nix/profiles/system`, and boot loads via `init=/nix/var/nix/profiles/system/init`.
-An `update-boot-files` activation script (in `hardware.nix`) copies `/Image`, `/initrd`, and
-`/dtb/meson-sm1-odroid-hc4.dtb` to the ext4 root on every `nixos-rebuild switch` so U-Boot
-always finds the correct kernel/initrd for the active generation.
+### Rollback
+
+If a `nixos-rebuild switch` breaks the running system (wrong packages, bad config), roll back
+while the device is still reachable over SSH:
+
+```bash
+nixos-rebuild --rollback switch
+```
+
+This switches back to the previous generation **and** re-runs the activation scripts, so
+`/Image`, `/initrd`, and `/dtb/meson-sm1-odroid-hc4.dtb` at the ext4 root are restored to the
+previous generation's kernel and initrd. The device is safe to reboot immediately after.
+
+**How it works:** U-Boot always loads `/Image`, `/initrd`, and the DTB from fixed paths at the
+ext4 root — it has no concept of generations. The `update-boot-files` activation script
+(in `hardware.nix`) copies the active generation's kernel, initrd, and DTB to those fixed paths
+on every `nixos-rebuild switch` or `--rollback switch`. The NixOS profile symlink
+`/nix/var/nix/profiles/system` → `system-N-link` is updated in the same activation, so
+`init=/nix/var/nix/profiles/system/init` in the kernel cmdline always points to the correct
+userspace generation.
+
+**If the device no longer boots** (kernel hung at "Starting kernel"), **reflash** — it is the
+only reliable fix. The U-Boot FIP lives in sectors 1–2586 of the raw device, outside the ext4
+partition. SD card corruption in that region is invisible to filesystem tools but fatal to boot,
+and no amount of copying files into the ext4 partition will fix it.
+
+```bash
+zstd -d result/odroid-hc4-nixos.img.zst -o /tmp/hc4.img
+sudo dd if=/tmp/hc4.img of=/dev/sdX bs=4M conv=fsync status=progress oflag=sync
+```
+
+Verify the flash is bit-perfect before reinserting:
+
+```bash
+SIZE=$(stat -c%s /tmp/hc4.img) && md5sum /tmp/hc4.img && \
+  sudo bash -c "dd if=/dev/sdX bs=4M 2>/dev/null" | head -c $SIZE | md5sum
+# Both MD5s must match
+```
+
+After reflashing (gen 1), run `nixos-rebuild switch` again to restore gen 2 — all packages
+are already in the Nix store so it completes in seconds without downloading anything.
 
 ## Post-Flash Installs
 
@@ -102,11 +138,26 @@ No FAT32 partition. Boot files live at the ext4 root (not `/boot/`):
 | `/boot.scr`                         | U-Boot boot script|
 | `/nix/var/nix/profiles/system`      | Symlink → active NixOS generation (enables rollback) |
 
+**U-Boot memory map** — `boot.scr` loads the three boot files at fixed addresses:
+
+| Address      | Contents  | Size (typical) |
+|--------------|-----------|----------------|
+| `0x04080000` | DTB       | ~76 KB         |
+| `0x32000000` | initrd    | ~25 MB         |
+| `0x34000000` | kernel    | ~62 MB         |
+
+The gap between initrd end and kernel load address is ~11 MB with the current image.
+The kernel `text_offset` is 0 (position-independent, 2 MB-aligned placement);
+`booti` handles this correctly. If the initrd ever grows past ~31 MB, move the kernel
+load address up (e.g. to `0x36000000`) in `sd-image.nix`.
+
 **DTB modification:** The Odroid HC4 DTB is patched at build time (and on every
 `nixos-rebuild switch`) to set `status = "disabled"` on the GPU node
 (`/soc/gpu@ffe40000`). Without this, the kernel's Panfrost DRM driver tries to
 find a `mali` voltage regulator that does not exist on the HC4 — the GPU shares
-the VDDEE rail and has no dedicated regulator in the device tree.
+the VDDEE rail and has no dedicated regulator in the device tree. The patch is
+applied with `fdtput -t s`; both the cross-compiled and native `dtc` 1.7.2 produce
+a byte-identical DTB from the same source.
 
 ## Project Structure
 
@@ -185,4 +236,9 @@ sudo mount /dev/loop0p1 /mnt
 ls -lh /mnt/Image /mnt/initrd /mnt/boot.scr /mnt/dtb/
 ls -lh /mnt/etc/nixos/
 sudo umount /mnt && sudo losetup -d /dev/loop0
+
+# Verify flash is bit-perfect (run after dd, replace /dev/sdX)
+SIZE=$(stat -c%s /tmp/hc4.img) && md5sum /tmp/hc4.img && \
+  sudo bash -c "dd if=/dev/sdX bs=4M 2>/dev/null" | head -c $SIZE | md5sum
+# Both MD5s must match
 ```
