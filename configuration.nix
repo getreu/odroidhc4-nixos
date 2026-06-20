@@ -15,7 +15,7 @@
     "flakes"
   ];
   nix.nixPath = [
-    "nixpkgs=${pkgs.path}"
+    "nixpkgs=${builtins.unsafeDiscardStringContext (toString pkgs.path)}"
     "nixos-config=/etc/nixos/configuration.nix"
   ];
 
