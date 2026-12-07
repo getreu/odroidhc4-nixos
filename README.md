@@ -95,7 +95,7 @@ always points to the correct user space generation.
 
 **If the device no longer boots** (kernel hung at "Starting kernel"),
 **reflash** — it is the only reliable fix. The U-Boot FIP lives in sectors
-1–2586 of the raw device, outside the ext4 partition. SD card corruption in that
+1–2630 of the raw device, outside the ext4 partition. SD card corruption in that
 region is invisible to file system tools but fatal to boot, and no amount of
 copying files into the ext4 partition will fix it.
 
@@ -174,8 +174,8 @@ SIZE=$(stat -c%s /tmp/hc4.img) && md5sum /tmp/hc4.img && \
 # MBR signature (expect: 55 aa)
 dd if=/tmp/hc4.img bs=512 count=1 2>/dev/null | tail -c 2 | hexdump -C
 
-# FIP magic (expect: f0 f1 2e ef)
-dd if=/tmp/hc4.img bs=512 skip=1 count=1 2>/dev/null | head -c 4 | hexdump -C
+# FIP header (expect: @AML)
+dd if=/tmp/hc4.img bs=1 skip=$((512 + 16)) count=4 2>/dev/null; echo
 
 # Boot files and /etc/nixos at partition root
 sudo losetup -fP /tmp/hc4.img
@@ -199,7 +199,9 @@ build/odroidhc4/
 ├── overlay/
 │   └── odroid-c4.nix      # u-boot-odroid-c4 derivation (prebuilt FIP)
 └── blob/
-    └── armbian-fip-odroid-hc4.bin   # Prebuilt U-Boot FIP extracted from Armbian
+    ├── armbian-fip-odroid-hc4.bin   # Prebuilt U-Boot FIP from Armbian's HC4 U-Boot package
+    ├── armbian-fip-extraction.md    # Provenance and update procedure
+    └── update-fip.sh                # Regenerates the FIP from Armbian's package
 ```
 
 `configuration.nix` and `hardware.nix` are baked into the image at `/etc/nixos/`.
@@ -209,7 +211,7 @@ build/odroidhc4/
 
 ```
 Sector 0:        MBR  (partition type 0x83, signature 0x55aa)
-Sectors 1–2586:  U-Boot FIP  (~1.3 MB, magic: f0 f1 2e ef)
+Sectors 1–2630:  U-Boot FIP  (~1.3 MB, "@AML" at offset 0x10)
 Sectors 8192+:   ext4 root  (LABEL=NIXOS_SD)
 ```
 

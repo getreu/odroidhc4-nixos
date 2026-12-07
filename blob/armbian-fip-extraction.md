@@ -1,53 +1,63 @@
-Starting Armbian FIP extraction from Armbian SD image.
+# U-Boot FIP for the Odroid HC4
 
-**Source:**
-- Armbian image: `20260523-Armbian-working.img.zst` (parent directory)
-- Armbian version: 24.x with kernel 6.18.10 (meson64)
+`armbian-fip-odroid-hc4.bin` is the U-Boot firmware image package (FIP) that
+`sd-image.nix` writes to sector 1 of the SD image. It is taken from Armbian's
+U-Boot package for the HC4 and regenerated with `blob/update-fip.sh`.
 
-**Steps:**
+## Current version
 
-1. **Decompress the Armbian image:**
-   ```bash
-   zstd -d --no-progress -T0 20260523-Armbian-working.img.zst -o /tmp/armbian-working.img
-   ```
-   Result: 31,927,042,048 bytes (~30 GB)
+| | |
+|---|---|
+| Package   | `linux-u-boot-odroidhc4-current` 26.11.4 (apt.armbian.com, 2026-11-26) |
+| .deb SHA256 | `c649caedbe8add2f8b4eb7e6cf73761d3fe8b9ee202abfc3d8362d7bfd74f357` |
+| U-Boot    | mainline v2026.07, git `ece349ade2973e220f524ce59e59711cc919263f` + Armbian patches |
+| Config    | `odroid-hc4` (`CMD_EXT4`, `FS_EXT4`, `CMD_SOURCE`, `BOOTSTD`, `DISTRO_DEFAULTS`) |
+| Blob size | 1,346,416 bytes (sectors 1–2630) |
+| Blob SHA256 | `0006299653f825c2832de6746ec8e96302bd4cc630284aee0f617cf283b578c2` |
 
-2. **Extract the FIP from sector 1:**
-   ```bash
-   dd if=/tmp/armbian-working.img bs=512 skip=1 count=2585 of=blob/armbian-fip-odroid-hc4.bin
-   ```
-   Result: 1,323,520 bytes (1.3 MB)
+The previous blob (in git history) was extracted from an Armbian SD image
+(`20260523-Armbian-working.img.zst`) and contained U-Boot 2023.01.
 
-3. **Verify magic bytes:**
-   ```bash
-   od -A x -t x1 -N 16 blob/armbian-fip-odroid-hc4.bin
-   ```
-   Expected: `f0 f1 2e ef` (mainline U-Boot FIP format)
-   Actual: `f0 f1 2e ef 5e 01 61 fb 17 e3 41 fd 5c 95 ae 69` ✅
+## Updating
 
-**Why sector 1?**
-The Armbian SD image has this layout:
-- Sector 0: MBR (1 sector, 512 bytes)
-- Sector 1-2585: U-Boot FIP (1,323,520 bytes, ~1.3 MB)
-- Sector 2586+: Root filesystem (ext4)
+```bash
+blob/update-fip.sh                    # re-fetch the pinned version
+blob/update-fip.sh <deb-file> <sha256>  # fetch another version
+```
 
-The FIP starts immediately after the MBR at offset 512 bytes.
+Look up the newest version, file name and hash in Armbian's package index:
 
-**What the FIP contains:**
-The Armbian FIP is assembled using the same LibreELEC/amlogic-boot-fip pipeline:
-1. LibreELEC firmware blobs (BL2, BL30, BL31)
-2. U-Boot v2025.04 with `odroid-c4_defconfig` (enables ext4)
-3. `aml_encrypt_g12a` binary from LibreELEC
-4. Assembly via `aml_encrypt_g12a --bootmk`
+```bash
+curl -sL https://apt.armbian.com/dists/trixie/main/binary-arm64/Packages.gz \
+  | gunzip | grep -A20 '^Package: linux-u-boot-odroidhc4-current$' \
+  | grep -E '^(Version|Filename|SHA256):'
+```
 
-The result is a mainline U-Boot FIP with ext4 support — no FAT32 needed.
+Then update the defaults in `update-fip.sh` and the table above. Armbian
+removes old packages from its pool, which is why the extracted blob is
+committed rather than fetched at build time.
 
-**Reproducibility:**
-To reproduce this exact FIP:
-1. Build U-Boot v2025.04 with `odroid-c4_defconfig`
-2. Get LibreELEC/amlogic-boot-fip (odroid-hc4 directory)
-3. Run `aml_encrypt_g12a --bootmk` with the same parameters
+## Format
 
-The overlay `overlay/odroid-c4.nix` implements this build from source.
-However, the extracted FIP (`blob/armbian-fip-odroid-hc4.bin`) is used
-as a fallback for faster builds.
+Armbian's `u-boot.bin` begins at disk sector 0. Its `platform_install.sh`
+writes it like this:
+
+```bash
+dd if=u-boot.bin of=$dev bs=1 count=442             # MBR boot-code area
+dd if=u-boot.bin of=$dev bs=512 skip=1 seek=1       # sector 1 onward
+```
+
+The Amlogic boot ROM loads from sector 1, and our image builds its own MBR,
+so `update-fip.sh` keeps only the part from file offset 512 onward
+(`tail -c +513`). The MBR boot-code area stays zero; the previous blob
+booted the same way.
+
+## Verifying
+
+The first 16 bytes are a per-build hash, not a fixed magic. The Amlogic
+boot header `@AML` sits at offset 0x10:
+
+```bash
+dd if=blob/armbian-fip-odroid-hc4.bin bs=1 skip=16 count=4 2>/dev/null; echo
+# expect: @AML
+```

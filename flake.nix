@@ -2,7 +2,7 @@
   description = "NixOS SD image configuration for Odroid HC4 — reproducible build";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   };
 
   outputs =
@@ -126,7 +126,7 @@
             name = "odroid-hc4-dev";
             description = "Development shell for Odroid HC4 NixOS configuration";
             packages = with pkgs; [
-              nixfmt-rfc-style
+              nixfmt
               nil
               alejandra
               mdbook

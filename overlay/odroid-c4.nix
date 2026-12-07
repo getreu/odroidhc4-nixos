@@ -1,37 +1,28 @@
 # Self-contained NixOS overlay for Odroid C4/HC4 U-Boot FIP
 #
-# Uses a prebuilt FIP extracted from the working Armbian SD image.
-# This FIP was assembled using the LibreELEC/amlogic-boot-fip pipeline:
-#   1. LibreELEC firmware blobs (BL2, BL30, BL31)
-#   2. U-Boot v2025.04 with odroid-c4_defconfig (enables ext4)
-#   3. aml_encrypt_g12a binary
-#   4. Assembly via aml_encrypt_g12a --bootmk
+# Uses a prebuilt FIP taken from Armbian's U-Boot package for the HC4
+# (linux-u-boot-odroidhc4-current 26.11.4): mainline U-Boot v2026.07 with
+# Armbian patches and the odroid-hc4 config, ext4 support enabled.
 #
-# The FIP has magic bytes f0 f1 2e ef (mainline U-Boot FIP format)
-# and supports ext4 filesystem in U-Boot — enabling direct boot from ext4.
+# The FIP carries the Amlogic boot header "@AML" at offset 0x10 and lets
+# U-Boot boot directly from the ext4 root partition.
 #
-# See blob/armbian-fip-extraction.md for detailed reproduction steps.
+# See blob/armbian-fip-extraction.md for provenance and blob/update-fip.sh
+# to regenerate it.
 
 let
-  # Path to the prebuilt Armbian FIP binary extracted from the working
-  # Armbian SD image. This FIP has the correct magic bytes (f0 f1 2e ef)
-  # and boots on HC4 hardware with ext4 root filesystem.
-  #
-  # See blob/armbian-fip-extraction.md for detailed reproduction steps.
+  # Prebuilt FIP, written by sd-image.nix to sector 1 of the SD image.
   armbianFipPath = ../blob/armbian-fip-odroid-hc4.bin;
 in
 final: prev: {
   # ================================================================
   # u-boot-odroid-c4 — Prebuilt Armbian FIP for Odroid HC4/C4
   # ================================================================
-  # This is the exact same FIP that Armbian uses, extracted from a
-  # working Armbian SD image and verified to boot on HC4 hardware.
-  #
-  # Magic bytes: f0 f1 2e ef (mainline U-Boot FIP format)
-  # Size: 1,323,520 bytes (1.3 MB)
+  # U-Boot v2026.07 FIP from Armbian package linux-u-boot-odroidhc4-current
+  # 26.11.4. Header "@AML" at offset 0x10. Size: 1,346,416 bytes.
   u-boot-odroid-c4 = final.stdenv.mkDerivation {
     pname = "u-boot-odroid-c4";
-    version = "armbian-extracted";
+    version = "2026.07-armbian-26.11.4";
 
     dontConfigure = true;
     dontBuild = true;
@@ -50,18 +41,13 @@ final: prev: {
       longDescription = ''
         Firmware Image Package (FIP) for the Hardkernel ODROID-C4/HC4.
 
-        This FIP was extracted from the working Armbian SD image
-        (20260523-Armbian-working.img.zst). It was assembled using the
-        same LibreELEC/amlogic-boot-fip pipeline that Armbian uses:
-        - LibreELEC firmware blobs (BL2, BL30, BL31)
-        - U-Boot v2025.04 with odroid-c4_defconfig (enables ext4)
-        - aml_encrypt_g12a binary
-        - Assembly via aml_encrypt_g12a --bootmk
+        Taken from Armbian's linux-u-boot-odroidhc4-current 26.11.4
+        package: mainline U-Boot v2026.07 with Armbian patches and the
+        odroid-hc4 config, packaged with the Amlogic firmware blobs
+        (BL2, BL30, BL31) into a FIP.
 
-        The FIP supports ext4 filesystem in U-Boot, enabling direct boot
-        from the ext4 root partition — no FAT32 workaround needed.
-
-        Magic bytes: f0 f1 2e ef (mainline U-Boot FIP format)
+        The FIP supports ext4 in U-Boot, enabling direct boot from the
+        ext4 root partition — no FAT32 workaround needed.
       '';
       license = final.lib.licenses.unfreeRedistributableFirmware;
       # Build host can be any architecture since this is a prebuilt binary

@@ -50,7 +50,7 @@ let
           ''} $out;
       '';
 
-  # Prebuilt Armbian FIP — magic bytes f0 f1 2e ef
+  # Prebuilt Armbian FIP (U-Boot v2026.07, "@AML" header at offset 0x10)
   # (mainline U-Boot with ext4 support, not Hardkernel FAT32-only)
   # Use buildPackages so it resolves to the native x86_64 path during
   # cross-compilation (pkgs.u-boot-odroid-c4 gets a broken cross-suffix).
@@ -107,7 +107,7 @@ in
   #
   # Partition layout (matching Armbian reference):
   #   Sector 0:     MBR (dos partition table, type 0x83 Linux, sig 0x55aa)
-  #   Sectors 1-2586: U-Boot FIP (~1.3 MB, magic bytes f0 f1 2e ef)
+  #   Sectors 1-2630: U-Boot FIP (~1.3 MB, "@AML" at offset 0x10)
   #   Sectors 8192+:  Single ext4 partition (root filesystem)
   #
   # No FAT32 partition. All boot files live on ext4 at /boot/.
@@ -116,7 +116,7 @@ in
   #   1. MBR now has valid partition table (type 0x83 Linux, sig 0x55aa)
   #      (was entirely zeros — no boot code, no partition table)
   #   2. Partition starts at sector 8192 (was 2048) — avoids FIP overlap
-  #      FIP occupies sectors 1..2586 (~1.3MB); partition at 8192 is clear.
+  #      FIP occupies sectors 1..2630 (~1.3MB); partition at 8192 is clear.
   system.build.finalSdImage = pkgs.stdenv.mkDerivation {
     name = "odroid-hc4-final-sd-image";
     src = null;
@@ -146,7 +146,7 @@ in
       rootSizeBlocks=$(( (rootSizeBytes + 511) / 512 ))
 
       # Constants
-      # Changed from 2048 to 8192 to avoid FIP overlap (FIP occupies ~2586 sectors)
+      # Changed from 2048 to 8192 to avoid FIP overlap (FIP occupies ~2630 sectors)
       partitionStart=8192
       totalSectors=$(( rootSizeBlocks + partitionStart ))
       imageSize=$(( totalSectors * 512 ))
@@ -194,7 +194,7 @@ in
       printf '\x55\xAA' | dd of=$img bs=1 seek=510 conv=notrunc 2>/dev/null
 
       # Write U-Boot FIP to sector 1 (right after MBR)
-      # Magic bytes: f0 f1 2e ef (mainline U-Boot FIP with ext4 support)
+      # Mainline U-Boot FIP with ext4 support ("@AML" header at offset 0x10)
       dd if=${uBootFip}/bin/u-boot.bin of=$img bs=512 seek=1 conv=notrunc
 
       # Write root filesystem into partition area
@@ -206,7 +206,7 @@ in
 
       echo "=========================================="
       echo "SD image built successfully"
-      echo "  FIP   at sector 1 (magic: f0 f1 2e ef)"
+      echo "  FIP   at sector 1 (U-Boot v2026.07)"
       echo "  Root  at sector 8192 (ext4)"
       echo "  Size  : $(ls -lh $out | awk '{print $5}')"
       echo "=========================================="
