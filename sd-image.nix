@@ -102,6 +102,9 @@ in
       # shares VDDEE and has no dedicated regulator).  fdtput -d deletes the
       # property in-place without requiring __symbols__ in the base DTB.
       ${pkgs.buildPackages.dtc}/bin/fdtput -t s ./files/dtb/${dtbFile} /soc/gpu@ffe40000 status disabled
+      # Power-cycle the SD card when Linux starts (see hardware.nix, same patch).
+      ${pkgs.buildPackages.dtc}/bin/fdtput -d ./files/dtb/${dtbFile} /regulator-tflash-vdd regulator-always-on
+      ${pkgs.buildPackages.dtc}/bin/fdtput -t u ./files/dtb/${dtbFile} /regulator-tflash-vdd off-on-delay-us 200000
       cp ${config.system.build.initialRamdisk}/initrd           ./files/initrd
       cp ${bootScript}                                           ./files/boot.scr
 

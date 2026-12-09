@@ -84,6 +84,16 @@
       cp -f ${config.system.build.initialRamdisk}/initrd /initrd
       cp -f ${config.hardware.deviceTree.package}/amlogic/meson-sm1-odroid-hc4.dtb /dtb/meson-sm1-odroid-hc4.dtb
       ${pkgs.dtc}/bin/fdtput -t s /dtb/meson-sm1-odroid-hc4.dtb /soc/gpu@ffe40000 status disabled
+      # SD card power cycle at kernel start. Upstream marks TFLASH_VDD (the SD
+      # card supply, GPIOAO_3) regulator-always-on, so Linux can never switch
+      # the card off and inherits whatever state U-Boot left it in. Seen on the
+      # 32 GB card: the kernel then gets a legacy identity ("SD032", 30.6 MiB,
+      # CSD v1, no partition table) and stage 1 waits forever for NIXOS_SD.
+      # Without always-on, the fixed regulator drives its GPIO low at probe
+      # (card off), and off-on-delay-us makes the first enable by the SD host
+      # wait 200 ms, so the card starts from a clean power-up.
+      ${pkgs.dtc}/bin/fdtput -d /dtb/meson-sm1-odroid-hc4.dtb /regulator-tflash-vdd regulator-always-on
+      ${pkgs.dtc}/bin/fdtput -t u /dtb/meson-sm1-odroid-hc4.dtb /regulator-tflash-vdd off-on-delay-us 200000
     '';
   };
 }
