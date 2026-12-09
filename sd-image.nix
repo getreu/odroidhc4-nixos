@@ -59,6 +59,26 @@ in
 {
   imports = [ sdImageModule ];
 
+  # ===== Grow the root partition on first boot (fix for nixpkgs 26.11) =====
+  # The upstream script derives the partition number from `lsblk -o MAJ:MIN`
+  # and awk. util-linux 2.42 pads that column ("179:1  "), so sfdisk fails with
+  # "failed to parse partition number: '1  '" and the root partition stays at
+  # its image size. Read the number from sysfs instead, which is not padded.
+  systemd.services.expand-root-partition.script = lib.mkForce ''
+    set -eu
+    rootPart=$(${lib.getExe' pkgs.util-linux "findmnt"} -n -o SOURCE /)
+    bootDevice=$(${lib.getExe' pkgs.util-linux "lsblk"} -npo PKNAME "$rootPart")
+    partNum=$(cat "/sys/class/block/$(basename "$rootPart")/partition")
+    # Strip any whitespace, so a padded value can never reach sfdisk again.
+    bootDevice=''${bootDevice//[[:space:]]/}
+    partNum=''${partNum//[[:space:]]/}
+
+    # Resize the root partition and the filesystem to fit the disk
+    echo ",+," | ${lib.getExe' pkgs.util-linux "sfdisk"} -N"$partNum" --no-reread "$bootDevice"
+    ${lib.getExe' pkgs.parted "partprobe"}
+    ${lib.getExe' pkgs.e2fsprogs "resize2fs"} "$rootPart"
+  '';
+
   # ===== SD Image module =====
   # We use sd-image for root filesystem generation, but create a
   # separate derivation (finalSdImage) for the single-partition layout.
