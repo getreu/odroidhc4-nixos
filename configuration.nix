@@ -33,7 +33,7 @@
       DNS = "192.168.12.1";
     };
     # Static address always assigned regardless of DHCP outcome.
-    addresses = [ { Address = "192.168.12.120/24"; } ];
+    addresses = [ { Address = "192.168.12.119/24"; } ];
     linkConfig.RequiredForOnline = "yes";
   };
 
@@ -138,7 +138,7 @@
     Odroid HC4  |  NixOS
     Serial:   ttyAML0  115200 baud  8N1
     Display:  tty1            (HDMI)
-    Network:  192.168.12.120 + DHCP
+    Network:  192.168.12.119 + DHCP
     ========================================
   '';
 

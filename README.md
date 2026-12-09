@@ -42,10 +42,10 @@ Insert the SD card, connect Ethernet, power on.
 card before the system comes up. On a 32 GB card this adds roughly 2–3 minutes
 on top of the normal ~30s boot time. Subsequent boots are fast.
 
-- **SSH:** `sshroot@192.168.12.120` (password: `nixos`)
+- **SSH:** `sshroot@192.168.12.119` (password: `nixos`)
 - **Serial:** `ttyAML0` at 115200 baud 8N1 (needs board access)
 
-The static IP `192.168.12.120/24` is always assigned; DHCP also runs alongside
+The static IP `192.168.12.119/24` is always assigned; DHCP also runs alongside
 it.
 
 If network is not available, connect an HDMI screen and an USB keyboard to your
@@ -57,7 +57,7 @@ After first boot `/etc/nixos/` is ready on the device — edit there and apply
 changes without reflashing:
 
 ```bash
-ssh root@192.168.12.120
+ssh root@192.168.12.119
 
 # Edit the configuration
 nano /etc/nixos/configuration.nix
